@@ -22,6 +22,9 @@
   <body>
     <div id="app"></div>
     <noscript>Ứng dụng cần bật JavaScript để hoạt động.</noscript>
+    <!-- Thư viện nội bộ, không dùng CDN. JSZip phải nạp trước epub.js. -->
+    <script src="%BASE_URL%vendor/epubjs/jszip-3.10.2.min.js"></script>
+    <script src="%BASE_URL%vendor/epubjs/epub-0.3.93.min.js"></script>
     <script type="module" src="/src/main.js"></script>
   </body>
 </html>

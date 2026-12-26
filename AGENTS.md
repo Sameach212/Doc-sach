@@ -8,9 +8,10 @@
 
 ## Trạng thái hiện tại
 
-- **Đã xong Bước 1:** khung Vue 3 + Vite + JavaScript, giao diện Thư viện tạm, manifest + icon + thẻ iOS, GitHub Actions deploy GitHub Pages. Chưa có service worker/offline.
-- **Bước tiếp theo:** Bước 2 — đưa epub.js + JSZip vào dự án, kiểm tra chọn chữ trong iframe trên Safari iPhone, chặn script trong sách. Chưa làm gì của Bước 2.
-- **Điểm chờ:** người dùng **chưa xác nhận** đồng ý hay không đồng ý gửi phần chữ cần dịch tới dịch vụ bên ngoài. Không gọi API dịch hoặc làm phần gửi chữ ra ngoài cho tới khi có xác nhận rõ ràng.
+- **Đã xong Bước 1:** khung Vue 3 + Vite + JavaScript, giao diện Thư viện tạm, manifest + icon + thẻ iOS, GitHub Actions deploy GitHub Pages. Người dùng đã xác nhận Action xanh và app cài trên iPhone mở được. Chưa có service worker/offline.
+- **Bước 2 đã làm xong trên PC, chờ người dùng thử trên iPhone:** epub.js 0.3.93 + JSZip 3.10.2 trong `public/vendor/epubjs/` (không CDN); màn hình đọc tạm toàn màn hình trong `src/views/ReaderView.vue` + `src/services/readerEngine.js`; đặt rõ `allowScriptedContent: false`, iframe chỉ `allow-same-origin`; dọn DOM chương bằng `src/utils/sanitizeChapter.js`; chọn chữ trong iframe chụp đoạn chữ + CFI, thanh thao tác cố định ở đáy, từ chối vùng chọn xuyên trang. Chưa lưu sách, chưa có Dexie/highlight/ghi chú/dịch/offline. Hai EPUB thử nhân tạo ở `public/test-books/` (tạo lại bằng `node scripts/build-test-books.mjs`). Chi tiết kiểm tra PC và việc cần thử trên iPhone ghi ở `PLAN.md` mục Bước 2.
+- **Bước tiếp theo:** chờ người dùng xác nhận kết quả trên iPhone thật. Chỉ chốt Bước 2 và sang Bước 3 khi người dùng yêu cầu rõ ràng.
+- **Điểm chờ:** người dùng **chưa xác nhận** đồng ý hay không đồng ý gửi phần chữ cần dịch tới dịch vụ bên ngoài. Không gọi API dịch hoặc làm phần gửi chữ ra ngoài cho tới khi có xác nhận rõ ràng. Bước 2 chưa có chức năng dịch; nút “Dịch” chỉ báo sẽ làm ở Bước 10 và không gửi chữ đi.
 
 ## Stack và ràng buộc
 
@@ -27,6 +28,7 @@
   - npm: `C:\Program Files\npm.cmd`
   - Git: `C:\Program Files\Git\cmd\git.exe`
 - Chạy local: `npm run dev` (Vite), build: `npm run build`, xem bản build: `npm run preview`.
+- Tạo lại hai EPUB thử trong `public/test-books/`: `node scripts/build-test-books.mjs` (dùng JSZip trong `public/vendor/epubjs/`).
 - `vite.config.js` tự chọn `base`: local là `/`; trên GitHub Actions là `/<tên-repo>/`, riêng repo dạng `<tài-khoản>.github.io` là `/`.
 - Deploy: đẩy lên nhánh `main` → GitHub Actions build và deploy `dist/` lên GitHub Pages. Nguồn Pages phải là **GitHub Actions**. Không sửa tay thư mục `dist/` (đã nằm trong `.gitignore`).
 - Không cần build local để phát hành; Action trên GitHub làm việc đó.

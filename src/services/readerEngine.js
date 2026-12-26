@@ -1,0 +1,687 @@
+// Cầu nối giữa Vue và epub.js cho Bước 2.
+// - Giữ book/rendition ngoài hệ thống phản ứng của Vue.
+// - Không lưu sách, không gọi mạng, không bật allowScriptedContent.
+// - Mỗi chương: kiểm tra sandbox, dọn DOM trong bộ nhớ, rồi gắn sự kiện chọn chữ.
+
+import { sanitizeChapterDocument } from '../utils/sanitizeChapter.js'
+import { isRangeInsideVisiblePage, normalizeQuote } from '../utils/selection.js'
+
+const ALLOWED_SANDBOX = 'allow-same-origin'
+const OPEN_TIMEOUT_MS = 20000
+const DISPLAY_TIMEOUT_MS = 20000
+const SELECTION_DEBOUNCE_MS = 300
+const GESTURE_SETTLE_MS = 80
+
+function createReaderError(code, cause) {
+  const error = new Error(code)
+  error.code = code
+  if (cause) error.cause = cause
+  return error
+}
+
+function cleanMetadataValue(value) {
+  if (Array.isArray(value)) return cleanMetadataValue(value[0])
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+/**
+ * Tạo bộ đọc. Hàm này chạy đồng bộ để Vue luôn có đối tượng để hủy dù đang mở dở.
+ *
+ * @param {object} options
+ * @param {HTMLElement} options.container Phần tử khung đọc
+ * @param {(snapshot: object) => void} [options.onSelection] Nhận bản chụp vùng chọn hợp lệ
+ * @param {() => void} [options.onCrossPageSelection] Báo vùng chọn vắt qua hai trang
+ * @param {(location: object) => void} [options.onRelocated] Báo số trang hiện tại
+ */
+export function createReaderEngine({ container, callbacks = {} } = {}) {
+  const { onSelection, onCrossPageSelection, onRelocated } = callbacks
+
+  /** @type {Map<Document, { frame: HTMLIFrameElement | null, cleanup: () => void }>} */
+  const bindings = new Map()
+  const security = {
+    chaptersSanitized: 0,
+    removedElements: 0,
+    removedHandlers: 0,
+    removedUrls: 0,
+    iframesChecked: 0,
+    sandboxViolations: 0,
+  }
+
+  let book = null
+  let rendition = null
+  let opening = false
+  let ready = false
+  let destroyed = false
+
+  let resizeObserver = null
+  let resizeFallbackBound = false
+  let resizeTimer = null
+  let lastWidth = 0
+  let lastHeight = 0
+
+  function stopObservingContainerSize() {
+    if (resizeTimer !== null) {
+      window.clearTimeout(resizeTimer)
+      resizeTimer = null
+    }
+    if (resizeObserver) {
+      resizeObserver.disconnect()
+      resizeObserver = null
+    }
+    if (resizeFallbackBound) {
+      window.removeEventListener('resize', scheduleContainerResize)
+      resizeFallbackBound = false
+    }
+    lastWidth = 0
+    lastHeight = 0
+  }
+
+  function applyContainerSize() {
+    resizeTimer = null
+    if (destroyed || !rendition || !container) return
+
+    const width = Math.floor(container.clientWidth)
+    const height = Math.floor(container.clientHeight)
+    if (width <= 0 || height <= 0) return
+    if (width === lastWidth && height === lastHeight) return
+
+    lastWidth = width
+    lastHeight = height
+    try {
+      // Truyền số pixel rõ ràng: epub.js 0.3.93 tính sai kích thước khi để tự động
+      // (lấy theo cửa sổ thay vì khung đọc) và sẽ làm chữ tràn ngang.
+      rendition.resize(width, height)
+      scheduleLocationRefresh()
+    } catch (error) {
+      console.warn('Không đổi được kích thước khung đọc:', error)
+    }
+  }
+
+  // epub.js 0.3.93 báo vị trí quá sớm sau khi đổi chương hoặc đổi kích thước:
+  // lúc đó iframe mới chưa được nới đủ chiều ngang nên vị trí trả về rỗng.
+  // Báo lại sau vài khung hình để số trang và nút Trang trước/sau luôn đúng.
+  // Nếu `goToLastPage` được bật (vừa lùi sang chương trước), cuộn tới trang cuối
+  // của chương đó trước khi báo vị trí, vì epub.js cũng cuộn quá sớm nên bị kẹt ở trang 1.
+  function scheduleLocationRefresh(goToLastPage = false) {
+    window.requestAnimationFrame(() => {
+      if (destroyed || !rendition) return
+      window.requestAnimationFrame(() => {
+        if (destroyed || !rendition) return
+        if (goToLastPage) {
+          try {
+            const container = rendition.manager?.container
+            if (container) {
+              const maxLeft = Math.max(0, container.scrollWidth - container.clientWidth)
+              if (maxLeft > 0) container.scrollLeft = maxLeft
+            }
+          } catch (error) {
+            console.warn('Không chuyển được tới trang cuối chương trước:', error)
+          }
+        }
+        try {
+          rendition.reportLocation()
+        } catch (error) {
+          console.warn('Không cập nhật được vị trí đọc:', error)
+        }
+      })
+    })
+  }
+
+  function scheduleContainerResize() {
+    if (destroyed) return
+    if (resizeTimer !== null) window.clearTimeout(resizeTimer)
+    resizeTimer = window.setTimeout(applyContainerSize, 120)
+  }
+
+  function observeContainerSize() {
+    if (!container) return
+    lastWidth = Math.floor(container.clientWidth) || 0
+    lastHeight = Math.floor(container.clientHeight) || 0
+
+    if (typeof ResizeObserver === 'function') {
+      resizeObserver = new ResizeObserver(scheduleContainerResize)
+      resizeObserver.observe(container)
+    } else {
+      // Dự phòng cho trình duyệt cũ chưa có ResizeObserver.
+      resizeFallbackBound = true
+      window.addEventListener('resize', scheduleContainerResize)
+    }
+  }
+
+  function getViews() {
+    try {
+      const views = rendition?.views?.()
+      if (!views) return []
+      if (typeof views.all === 'function') return Array.from(views.all())
+      return Array.isArray(views) ? Array.from(views) : []
+    } catch {
+      return []
+    }
+  }
+
+  function findViewForContents(contents) {
+    if (!contents) return null
+    const views = getViews()
+    return (
+      views.find(
+        (view) =>
+          view &&
+          (view.contents === contents ||
+            (view.contents?.document && view.contents.document === contents.document)),
+      ) || null
+    )
+  }
+
+  function cleanupAllBindings() {
+    for (const entry of Array.from(bindings.values())) {
+      try {
+        entry.cleanup()
+      } catch {
+        // Bỏ qua lỗi khi iframe đã bị gỡ khỏi DOM.
+      }
+    }
+    bindings.clear()
+  }
+
+  function pruneDetachedBindings() {
+    for (const [doc, entry] of Array.from(bindings.entries())) {
+      let connected = false
+      try {
+        connected = Boolean(entry.frame && entry.frame.isConnected)
+      } catch {
+        connected = false
+      }
+      if (!connected) {
+        try {
+          entry.cleanup()
+        } catch {
+          // Bỏ qua.
+        }
+        bindings.delete(doc)
+      }
+    }
+  }
+
+  function bindSelection(contents, view) {
+    const doc = contents?.document
+    const win = doc?.defaultView
+    const frame = win?.frameElement || null
+    if (!doc || !win) return
+
+    const existing = bindings.get(doc)
+    if (existing) existing.cleanup()
+
+    let timer = null
+    let lastAcceptedKey = ''
+    let crossPageNotified = false
+    let cleaned = false
+
+    function readActiveRange() {
+      try {
+        const selection = win.getSelection()
+        if (!selection || selection.rangeCount === 0) return null
+        const range = selection.getRangeAt(0)
+        if (!range || range.collapsed) return null
+        return { selection, range }
+      } catch {
+        return null
+      }
+    }
+
+    function evaluateSelection() {
+      timer = null
+      if (cleaned || destroyed) return
+
+      const current = readActiveRange()
+      if (!current) {
+        // Người dùng đã bỏ chọn (ví dụ vừa chạm ra ngoài iframe). Không báo về Vue:
+        // bản chụp trước đó vẫn phải còn để nút thao tác dùng tiếp.
+        lastAcceptedKey = ''
+        crossPageNotified = false
+        return
+      }
+
+      const quote = normalizeQuote(current.selection.toString())
+      if (!quote) return
+
+      let cfiRange = ''
+      try {
+        cfiRange = contents.cfiFromRange(current.range)
+      } catch {
+        return
+      }
+      if (typeof cfiRange !== 'string' || !cfiRange) return
+
+      if (!isRangeInsideVisiblePage(contents, current.range, rendition?.manager)) {
+        lastAcceptedKey = ''
+        if (!crossPageNotified) {
+          crossPageNotified = true
+          try {
+            onCrossPageSelection?.()
+          } catch (error) {
+            console.error('Không xử lý được thông báo chọn xuyên trang:', error)
+          }
+        }
+        return
+      }
+
+      crossPageNotified = false
+      const key = `${cfiRange}\u0000${quote}`
+      if (key === lastAcceptedKey) return
+      lastAcceptedKey = key
+
+      const snapshot = {
+        quote,
+        cfiRange,
+        spineHref: view?.section?.href || '',
+        sectionIndex: view?.section?.index ?? contents.sectionIndex ?? 0,
+        createdAt: Date.now(),
+      }
+
+      try {
+        onSelection?.(snapshot)
+      } catch (error) {
+        console.error('Không xử lý được vùng chọn:', error)
+      }
+    }
+
+    function scheduleEvaluate(delay) {
+      if (cleaned || destroyed) return
+      if (timer !== null) clearTimeout(timer)
+      timer = window.setTimeout(evaluateSelection, delay)
+    }
+
+    function handleSelectionChange() {
+      if (cleaned || destroyed) return
+      if (!readActiveRange()) {
+        if (timer !== null) {
+          clearTimeout(timer)
+          timer = null
+        }
+        lastAcceptedKey = ''
+        crossPageNotified = false
+        return
+      }
+      scheduleEvaluate(SELECTION_DEBOUNCE_MS)
+    }
+
+    function handleGestureEnd() {
+      scheduleEvaluate(GESTURE_SETTLE_MS)
+    }
+
+    function handleKeyUp() {
+      scheduleEvaluate(SELECTION_DEBOUNCE_MS)
+    }
+
+    function cleanup() {
+      if (cleaned) return
+      cleaned = true
+      if (timer !== null) {
+        clearTimeout(timer)
+        timer = null
+      }
+      try {
+        doc.removeEventListener('selectionchange', handleSelectionChange)
+        doc.removeEventListener('mouseup', handleGestureEnd)
+        doc.removeEventListener('touchend', handleGestureEnd)
+        doc.removeEventListener('pointerup', handleGestureEnd)
+        doc.removeEventListener('keyup', handleKeyUp)
+        doc.removeEventListener('contextmenu', handleGestureEnd)
+      } catch {
+        // Tài liệu đã bị hủy.
+      }
+      try {
+        win.removeEventListener('pagehide', cleanup)
+      } catch {
+        // Cửa sổ iframe đã bị hủy.
+      }
+      if (bindings.get(doc)?.cleanup === cleanup) bindings.delete(doc)
+    }
+
+    doc.addEventListener('selectionchange', handleSelectionChange, { passive: true })
+    doc.addEventListener('mouseup', handleGestureEnd, { passive: true })
+    doc.addEventListener('touchend', handleGestureEnd, { passive: true })
+    doc.addEventListener('pointerup', handleGestureEnd, { passive: true })
+    doc.addEventListener('keyup', handleKeyUp, { passive: true })
+    doc.addEventListener('contextmenu', handleGestureEnd, { passive: true })
+
+    // Manager mặc định của epub.js không phát sự kiện "removed" khi đổi chương,
+    // nên thêm tín hiệu pagehide của chính iframe và dọn theo kiểm tra isConnected.
+    try {
+      win.addEventListener('pagehide', cleanup, { once: true })
+    } catch {
+      // Bỏ qua.
+    }
+
+    bindings.set(doc, { frame, cleanup })
+  }
+
+  function handleContent(contents) {
+    if (destroyed || !contents?.document) return
+
+    const doc = contents.document
+    const frame = doc.defaultView?.frameElement || null
+
+    security.iframesChecked += 1
+    if (frame) {
+      const tokens = String(frame.getAttribute('sandbox') || '')
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean)
+      const isExact = tokens.length === 1 && tokens[0] === ALLOWED_SANDBOX
+      if (!isExact) {
+        security.sandboxViolations += 1
+        // Không bao giờ để iframe tiếp tục với quyền rộng hơn mức cho phép.
+        frame.setAttribute('sandbox', ALLOWED_SANDBOX)
+      }
+    }
+
+    pruneDetachedBindings()
+
+    const stats = sanitizeChapterDocument(doc)
+    security.chaptersSanitized += 1
+    security.removedElements += stats.removedElements
+    security.removedHandlers += stats.removedHandlers
+    security.removedUrls += stats.removedUrls
+
+    const view = findViewForContents(contents)
+    bindSelection(contents, view)
+
+    if (stats.removedElements > 0) {
+      // Thẻ nhúng bị gỡ có thể làm đổi chiều cao cột chữ; nhờ epub.js đo lại.
+      window.requestAnimationFrame(() => {
+        if (destroyed) return
+        const currentView = view || findViewForContents(contents)
+        if (currentView?.contents === contents) {
+          try {
+            currentView.expand()
+          } catch {
+            // Không ảnh hưởng nội dung đang hiển thị.
+          }
+
+          // Sau khi đo lại, cập nhật số trang để chân trang không hiển thị thiếu trang.
+          window.requestAnimationFrame(() => {
+            if (destroyed || !rendition) return
+            if (!findViewForContents(contents)) return
+            try {
+              rendition.reportLocation()
+            } catch {
+              // Không ảnh hưởng nội dung đang hiển thị.
+            }
+          })
+        }
+      })
+    }
+  }
+
+  function handleUnloaded(view) {
+    const entry = view?.contents?.document ? bindings.get(view.contents.document) : null
+    if (entry) entry.cleanup()
+    pruneDetachedBindings()
+  }
+
+  function handleRelocated(location) {
+    if (destroyed) return
+    pruneDetachedBindings()
+
+    const start = location?.start || {}
+    const displayed = start.displayed || {}
+    const page = Number(displayed.page) || 1
+    const total = Number(displayed.total) || 1
+
+    try {
+      onRelocated?.({
+        page,
+        total,
+        atStart: Boolean(location?.atStart),
+        atEnd: Boolean(location?.atEnd),
+        index: start.index ?? 0,
+        href: start.href || '',
+        cfi: start.cfi || '',
+      })
+    } catch (error) {
+      console.error('Không xử lý được vị trí đọc:', error)
+    }
+  }
+
+  function waitForBookReady(targetBook) {
+    return new Promise((resolve, reject) => {
+      let settled = false
+      const handleOpenFailed = (error) => {
+        finish(reject, createReaderError('EPUB_INVALID', error))
+      }
+      const timer = window.setTimeout(() => {
+        finish(reject, createReaderError('EPUB_TIMEOUT'))
+      }, OPEN_TIMEOUT_MS)
+
+      function finish(callback, value) {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        try {
+          targetBook.off('openFailed', handleOpenFailed)
+        } catch {
+          // Bỏ qua.
+        }
+        callback(value)
+      }
+
+      targetBook.on('openFailed', handleOpenFailed)
+      Promise.all([targetBook.opened, targetBook.ready]).then(
+        () => finish(resolve),
+        (error) => finish(reject, createReaderError('EPUB_INVALID', error)),
+      )
+    })
+  }
+
+  function displayWithGuard(targetRendition, target) {
+    return new Promise((resolve, reject) => {
+      let settled = false
+      const handleError = (error) => {
+        finish(reject, createReaderError('EPUB_INVALID', error))
+      }
+      const timer = window.setTimeout(() => {
+        finish(reject, createReaderError('EPUB_TIMEOUT'))
+      }, DISPLAY_TIMEOUT_MS)
+
+      function finish(callback, value) {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        try {
+          targetRendition.off('displayerror', handleError)
+          targetRendition.off('loaderror', handleError)
+        } catch {
+          // Bỏ qua.
+        }
+        callback(value)
+      }
+
+      targetRendition.on('displayerror', handleError)
+      targetRendition.on('loaderror', handleError)
+
+      let result
+      try {
+        result = target === undefined ? targetRendition.display() : targetRendition.display(target)
+      } catch (error) {
+        finish(reject, createReaderError('EPUB_INVALID', error))
+        return
+      }
+      Promise.resolve(result).then(
+        () => finish(resolve),
+        (error) => finish(reject, createReaderError('EPUB_INVALID', error)),
+      )
+    })
+  }
+
+  function releaseResources() {
+    ready = false
+    stopObservingContainerSize()
+    cleanupAllBindings()
+
+    const currentBook = book
+    const currentRendition = rendition
+    book = null
+    rendition = null
+
+    if (currentRendition) {
+      try {
+        currentRendition.off('relocated', handleRelocated)
+      } catch {
+        // Bỏ qua.
+      }
+      try {
+        currentRendition.hooks?.content?.clear?.()
+        currentRendition.hooks?.unloaded?.clear?.()
+      } catch {
+        // Bỏ qua.
+      }
+      try {
+        currentRendition.destroy()
+      } catch (error) {
+        console.warn('Không dọn được rendition:', error)
+      }
+    }
+
+    if (currentBook) {
+      try {
+        // Tránh gọi rendition.destroy() lần hai bên trong book.destroy().
+        currentBook.rendition = undefined
+      } catch {
+        // Bỏ qua.
+      }
+      try {
+        currentBook.destroy()
+      } catch (error) {
+        console.warn('Không dọn được sách:', error)
+      }
+    }
+
+    if (container) {
+      try {
+        container.replaceChildren()
+      } catch {
+        // Bỏ qua.
+      }
+    }
+  }
+
+  async function open(input) {
+    if (destroyed) throw createReaderError('EPUB_ABORTED')
+    if (opening || ready) throw createReaderError('EPUB_INVALID')
+    if (!container || !(input instanceof ArrayBuffer)) throw createReaderError('EPUB_INVALID')
+
+    const ePubFactory = window.ePub
+    if (typeof ePubFactory !== 'function' || typeof window.JSZip !== 'function') {
+      throw createReaderError('EPUB_UNSUPPORTED')
+    }
+
+    opening = true
+    try {
+      const createdBook = ePubFactory(input)
+      book = createdBook
+      await waitForBookReady(createdBook)
+      if (destroyed) throw createReaderError('EPUB_ABORTED')
+
+      const metadata = createdBook.packaging?.metadata || {}
+      const title = cleanMetadataValue(metadata.title)
+      const author = cleanMetadataValue(metadata.creator)
+      const language = cleanMetadataValue(metadata.language)
+
+      const createdRendition = createdBook.renderTo(container, {
+        // Đặt rõ ràng, không chỉ dựa vào mặc định của thư viện.
+        allowScriptedContent: false,
+        allowPopups: false,
+        flow: 'paginated',
+        spread: 'none',
+        // Tự theo dõi kích thước khung đọc bằng ResizeObserver bên dưới.
+        resizeOnOrientationChange: false,
+        width: Math.max(1, Math.floor(container.clientWidth)),
+        height: Math.max(1, Math.floor(container.clientHeight)),
+      })
+      rendition = createdRendition
+
+      createdRendition.hooks.content.register(handleContent)
+      createdRendition.hooks.unloaded.register(handleUnloaded)
+      createdRendition.on('relocated', handleRelocated)
+      observeContainerSize()
+
+      await displayWithGuard(createdRendition)
+      if (destroyed) throw createReaderError('EPUB_ABORTED')
+
+      scheduleLocationRefresh()
+      ready = true
+      return {
+        title,
+        author,
+        language,
+        sectionCount: createdBook.spine?.length || 0,
+      }
+    } catch (error) {
+      if (error?.code) throw error
+      throw createReaderError('EPUB_INVALID', error)
+    } finally {
+      opening = false
+      if (destroyed || !ready) releaseResources()
+    }
+  }
+
+  function clearNativeSelection() {
+    for (const view of getViews()) {
+      try {
+        const win = view?.contents?.window || view?.contents?.document?.defaultView
+        const selection = win?.getSelection?.()
+        if (selection && selection.rangeCount > 0) selection.removeAllRanges()
+      } catch {
+        // Bỏ qua iframe đã bị hủy.
+      }
+    }
+  }
+
+  async function next() {
+    if (destroyed || !ready || !rendition) return
+    pruneDetachedBindings()
+    await rendition.next()
+    if (!destroyed) scheduleLocationRefresh()
+    pruneDetachedBindings()
+  }
+
+  async function prev() {
+    if (destroyed || !ready || !rendition) return
+    pruneDetachedBindings()
+    const startLocation = rendition.location?.start
+    // Đang ở trang đầu của một chương không phải chương đầu: lùi sẽ sang chương trước.
+    const crossesChapter = Boolean(
+      startLocation && startLocation.index > 0 && (startLocation.displayed?.page || 1) <= 1,
+    )
+    await rendition.prev()
+    if (!destroyed) scheduleLocationRefresh(crossesChapter)
+    pruneDetachedBindings()
+  }
+
+  function destroy() {
+    if (destroyed) return
+    destroyed = true
+    ready = false
+    cleanupAllBindings()
+    // Nếu đang mở dở, open() sẽ tự dọn trong finally sau khi tác vụ nền kết thúc.
+    if (!opening) releaseResources()
+  }
+
+  function getSecurityReport() {
+    return {
+      ...security,
+      openBindings: bindings.size,
+      ready,
+    }
+  }
+
+  return {
+    open,
+    next,
+    prev,
+    clearNativeSelection,
+    destroy,
+    getSecurityReport,
+  }
+}

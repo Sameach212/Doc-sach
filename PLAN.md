@@ -2,8 +2,8 @@
 
 - **Phiên bản kế hoạch:** v3 (đã bổ sung dịch theo câu dưới 500 byte, xuất/nhập JSON, kiểm tra chọn chữ iframe và chặn script).
 - **Cập nhật:** 26/12/2026.
-- **Trạng thái:** Đã hoàn thành Bước 1 (khung Vue 3 + Vite, giao diện Thư viện tạm, manifest + icon + thẻ iOS, GitHub Actions deploy GitHub Pages). Bước 2 chưa bắt đầu.
-- **Điểm còn treo:** Người dùng **chưa trả lời rõ** “đồng ý” hay “không đồng ý” gửi phần chữ cần dịch tới dịch vụ bên ngoài. Không chặn Bước 1–2; là cổng bắt buộc trước Bước 3.
+- **Trạng thái:** Đã hoàn thành Bước 1 (khung Vue 3 + Vite, giao diện Thư viện tạm, manifest + icon + thẻ iOS, GitHub Actions deploy GitHub Pages); người dùng đã xác nhận Action xanh và app cài trên iPhone chạy được. Bước 2 đã làm xong phần code và đã kiểm tra trên PC (Chromium), **đang chờ người dùng kiểm tra trên iPhone thật** trước khi chốt và sang Bước 3.
+- **Điểm còn treo:** Người dùng **chưa trả lời rõ** “đồng ý” hay “không đồng ý” gửi phần chữ cần dịch tới dịch vụ bên ngoài. Không chặn Bước 1–2; là cổng bắt buộc trước Bước 3. Trong Bước 2 chưa có chức năng dịch và không gửi chữ ra ngoài.
 
 ---
 
@@ -62,9 +62,12 @@ src/
   services/      readerEngine.js, translation/
   utils/         cfi.js, text.js, sentence.js
 public/
-  vendor/epubjs/ epub.min.js, jszip.min.js, giấy phép
+  vendor/epubjs/ epub-0.3.93.min.js, jszip-3.10.2.min.js, giấy phép, NGUON-VA-GIAY-PHEP.md
+  test-books/    thu-nghiem-script.epub, sach-mau.epub (EPUB nhân tạo để thử)
   icons/
   manifest.webmanifest (ở Bước 1; có thể chuyển cho plugin quản lý ở Bước 11)
+scripts/
+  build-test-books.mjs  tạo lại hai EPUB thử bằng JSZip trong public/vendor/epubjs/
 ```
 
 Ranh giới quan trọng:
@@ -279,9 +282,9 @@ Ngôn ngữ: nguồn tự nhận biết; đích chỉ có Tiếng Việt và Eng
 
 Mỗi bước phải để lại bản chạy được; không làm gộp nhiều bước lớn. Sau mỗi bước: commit rõ ràng.
 
-### Bước 1 — Khung Vue + Vite, GitHub Pages, cài ra màn hình chính (ĐÃ XONG)
+### Bước 1 — Khung Vue + Vite, GitHub Pages, cài ra màn hình chính (ĐÃ XONG — người dùng đã xác nhận)
 
-Kết quả: dự án dùng Vue 3.5 + Vite 8, JavaScript, tên tạm “Tủ Sách”; giao diện Thư viện tạm trong `src/views/LibraryView.vue`; icon trong `public/icons/`; manifest tại `public/manifest.webmanifest`; workflow tại `.github/workflows/deploy.yml`. Đã build thành công trên PC; chưa có service worker/offline. Việc kiểm tra trên iPhone thật do người dùng thực hiện theo hướng dẫn.
+Kết quả: dự án dùng Vue 3.5 + Vite 8, JavaScript, tên tạm “Tủ Sách”; giao diện Thư viện tạm trong `src/views/LibraryView.vue`; icon trong `public/icons/`; manifest tại `public/manifest.webmanifest`; workflow tại `.github/workflows/deploy.yml`. Đã build thành công trên PC; chưa có service worker/offline. Người dùng đã xác nhận Action trên GitHub xanh và app cài ra màn hình chính trên iPhone mở được.
 
 Làm:
 
@@ -297,7 +300,19 @@ Làm:
 - Action trên GitHub xanh; URL GitHub Pages mở được trên PC.
 - Trên iPhone, mở URL bằng Safari → Chia sẻ → Thêm vào màn hình chính → mở từ icon thấy giao diện toàn màn hình, tên và icon đúng.
 
-### Bước 2 — epub.js, chọn chữ trong iframe, chặn script
+### Bước 2 — epub.js, chọn chữ trong iframe, chặn script (ĐÃ LÀM TRÊN PC — CHỜ NGƯỜI DÙNG THỬ TRÊN IPHONE)
+
+Kết quả đã làm:
+
+- `public/vendor/epubjs/`: epub.js 0.3.93 + JSZip 3.10.2 (bản npm chính thức, ghim phiên bản, có giấy phép, không CDN), nạp bằng thẻ script cục bộ trong `index.html` (JSZip trước epub.js).
+- `src/services/readerEngine.js`: cầu nối epub.js; đặt rõ `allowScriptedContent: false`, iframe chỉ có `sandbox="allow-same-origin"`; dọn DOM từng chương trong bộ nhớ (`src/utils/sanitizeChapter.js`); gắn sự kiện chọn chữ trực tiếp trong tài liệu iframe, chụp ngay đoạn chữ + CFI; từ chối an toàn vùng chọn vắt qua hai trang (`src/utils/selection.js`); tự theo dõi kích thước khung đọc bằng `ResizeObserver` và báo lại vị trí sau khi đổi trang/đổi chương.
+- `src/views/ReaderView.vue`: màn hình đọc tạm toàn màn hình (tiêu đề, tác giả, nút quay lại, trạng thái đang mở/lỗi), nút Trang trước/Trang sau, chỉ báo `Ch. x/y • p/t`; thanh thao tác cố định ở đáy màn hình hiện đoạn chữ + CFI đã chụp, ba nút Đánh dấu/Ghi chú/Dịch chỉ báo bước sẽ làm (chưa lưu, chưa gửi chữ ra ngoài).
+- `public/test-books/`: `thu-nghiem-script.epub` (EPUB lành tính có script, thuộc tính `on*`, liên kết `javascript:`, iframe/object/embed) và `sach-mau.epub` (truyện ngắn 5 chương), tạo bằng `scripts/build-test-books.mjs`.
+- Chưa có: lưu sách, Dexie, highlight, ghi chú, dịch, offline (thuộc các bước sau).
+
+Đã kiểm tra trên PC (Chromium, dev + `npm run preview`): mở cả hai EPUB thử; iframe thật có `sandbox="allow-same-origin"` trong khi `srcdoc` vẫn còn nguyên script (chứng tỏ sandbox tự chặn); DOM sau dọn không còn `script/iframe/object/embed`, thuộc tính `on*`, liên kết `javascript:`; thử riêng một iframe `allow-same-origin` thì script không chạy, còn `allow-same-origin allow-scripts` thì script chạy (cách thử có hiệu lực); lật trang trong chương, sang chương, lùi về chương trước đúng số trang; chọn từ/câu/đoạn hiện đúng đoạn chữ + CFI, bản chụp còn sau khi vùng chọn gốc bị xóa, chọn xuyên trang bị từ chối kèm thông báo; đổi kích thước khung đọc và giả lập màn hình 390×844 chạy đúng; tệp hỏng hiện lỗi tiếng Việt với nút Thử lại/Quay lại; đóng sách quay lại Thư viện dọn sạch iframe; không có yêu cầu mạng ra ngoài. Chưa thử trên iPhone thật.
+
+Còn chờ người dùng thử trên iPhone (mục 5.4, 5.5): chọn từ/câu/đoạn bằng nhấn giữ và kéo tay nắm; chọn sát lề, dòng cuối, sau khi lật trang; xem menu gốc iOS có che thanh dưới không; bấm Đánh dấu/Ghi chú/Dịch dùng đúng bản chụp; chọn xuyên trang bị từ chối; mở `thu-nghiem-script.epub` thấy nền giấy sáng, không có dòng chữ đỏ “SCRIPT ĐÃ CHẠY”, không có khung tím/xám.
 
 Làm:
 

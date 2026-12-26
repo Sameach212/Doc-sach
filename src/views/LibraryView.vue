@@ -1,15 +1,44 @@
 <script setup>
 import { onBeforeUnmount, ref } from 'vue'
 
+const emit = defineEmits(['open-book'])
+
+const fileInput = ref(null)
 const showNotice = ref(false)
 let noticeTimer
+
+const baseUrl = import.meta.env.BASE_URL
+
+const testBooks = [
+  {
+    title: 'Bài thử chặn script',
+    description: 'Tệp lành tính để kiểm tra script và liên kết nguy hiểm không chạy.',
+    href: `${baseUrl}test-books/thu-nghiem-script.epub`,
+  },
+  {
+    title: 'Sách mẫu để chọn chữ',
+    description: 'Truyện ngắn 5 chương dùng để thử lật trang và chọn từ, câu, đoạn.',
+    href: `${baseUrl}test-books/sach-mau.epub`,
+  },
+]
+
+function openFilePicker() {
+  fileInput.value?.click()
+}
+
+function handleFileChange(event) {
+  const file = event.target.files?.[0]
+  // Xóa lựa chọn cũ để lần sau chọn lại đúng tệp đó vẫn nhận sự kiện change.
+  event.target.value = ''
+  if (file) emit('open-book', file)
+}
 
 function handleAddBook() {
   showNotice.value = true
   window.clearTimeout(noticeTimer)
   noticeTimer = window.setTimeout(() => {
     showNotice.value = false
-  }, 4500)
+  }, 5000)
 }
 
 onBeforeUnmount(() => {
@@ -45,7 +74,7 @@ onBeforeUnmount(() => {
             <h1>Tủ Sách</h1>
           </div>
         </div>
-        <span class="preview-pill">Bản xem trước</span>
+        <span class="preview-pill">Bước 2</span>
       </div>
     </header>
 
@@ -107,31 +136,89 @@ onBeforeUnmount(() => {
           </svg>
         </div>
 
-        <p class="kicker">Thư viện đang trống</p>
-        <h2 id="empty-title">Mang cuốn sách đầu tiên của bạn vào đây</h2>
+        <p class="kicker">Đọc EPUB ngay trên máy này</p>
+        <h2 id="empty-title">Đọc thử một cuốn sách</h2>
         <p class="empty-copy">
-          Sách EPUB bạn thêm sẽ nằm gọn trên chiếc iPhone này. Phiên bản hiện tại mới là khung
-          giao diện; tính năng thêm sách sẽ được bật ở bước sau.
+          Chọn một tệp EPUB trong ứng dụng Files để mở toàn màn hình, lật trang và thử chọn chữ.
+          Ở Bước 2, sách chỉ được đọc tạm, chưa lưu vào thư viện và không gửi đi đâu cả.
         </p>
 
-        <button class="primary-button" type="button" @click="handleAddBook">
-          <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false">
-            <path
-              d="M10 4v12M4 10h12"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-              stroke-linecap="round"
-            />
-          </svg>
-          Thêm sách
-        </button>
+        <input
+          ref="fileInput"
+          class="visually-hidden"
+          type="file"
+          accept=".epub,application/epub+zip"
+          tabindex="-1"
+          aria-hidden="true"
+          @change="handleFileChange"
+        />
+
+        <div class="library-actions">
+          <button class="primary-button" type="button" @click="openFilePicker">
+            <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+              <path
+                d="M10 4v12M4 10h12"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+              />
+            </svg>
+            Đọc thử EPUB
+          </button>
+          <button class="text-button" type="button" @click="handleAddBook">
+            Thêm sách vào thư viện
+          </button>
+        </div>
 
         <Transition name="notice">
           <p v-if="showNotice" class="notice" role="status">
-            Tính năng thêm sách sẽ được bật ở Bước 4.
+            Thư viện thật và nút “Thêm sách” sẽ hoạt động ở Bước 4. Hiện tại bạn hãy dùng “Đọc
+            thử EPUB”.
           </p>
         </Transition>
+      </section>
+
+      <section class="test-books" aria-labelledby="test-books-title">
+        <div class="test-books-heading">
+          <p class="kicker">Tệp thử có sẵn</p>
+          <h2 id="test-books-title">Tải về Files rồi chọn để đọc thử</h2>
+        </div>
+
+        <ul class="test-book-list">
+          <li v-for="book in testBooks" :key="book.href">
+            <a class="test-book-link" :href="book.href" :download="book.href.split('/').pop()">
+              <span class="test-book-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" focusable="false">
+                  <path
+                    d="M12 6.5C9.8 5 6.8 4.5 4 5v12.5c2.8-.5 5.8 0 8 1.5 2.2-1.5 5.2-2 8-1.5V5c-2.8-.5-5.8 0-8 1.5Z"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                    stroke-linejoin="round"
+                  />
+                  <path
+                    d="M12 6.5V19"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                    stroke-linecap="round"
+                  />
+                </svg>
+              </span>
+              <span class="test-book-text">
+                <strong>{{ book.title }}</strong>
+                <small>{{ book.description }}</small>
+              </span>
+              <span class="test-book-action">Tải .epub</span>
+            </a>
+          </li>
+        </ul>
+
+        <p class="test-books-note">
+          Hai tệp này do dự án tự tạo, hoàn toàn vô hại. Sau khi tải về, bấm “Đọc thử EPUB” và
+          chọn tệp trong Files.
+        </p>
       </section>
 
       <p class="privacy-note">
@@ -154,7 +241,7 @@ onBeforeUnmount(() => {
             stroke-linecap="round"
           />
         </svg>
-        Sách của bạn sẽ chỉ nằm trên thiết bị này.
+        Sách của bạn chỉ nằm trên thiết bị này, không được tải lên máy chủ.
       </p>
     </main>
   </div>
