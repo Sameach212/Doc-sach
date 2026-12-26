@@ -35,10 +35,9 @@ function cleanMetadataValue(value) {
  * @param {(snapshot: object) => void} [options.onSelection] Nhận bản chụp vùng chọn hợp lệ
  * @param {() => void} [options.onCrossPageSelection] Báo vùng chọn vắt qua hai trang
  * @param {(location: object) => void} [options.onRelocated] Báo số trang hiện tại
- * @param {(probe: object) => void} [options.onSelectionProbe] Báo kết quả dò vùng chọn (tạm, để thử trên iPhone)
  */
 export function createReaderEngine({ container, callbacks = {} } = {}) {
-  const { onSelection, onCrossPageSelection, onRelocated, onSelectionProbe } = callbacks
+  const { onSelection, onCrossPageSelection, onRelocated } = callbacks
 
   /** @type {Map<Document, { frame: HTMLIFrameElement | null, cleanup: () => void }>} */
   const bindings = new Map()
@@ -58,7 +57,6 @@ export function createReaderEngine({ container, callbacks = {} } = {}) {
   let destroyed = false
 
   let pollTimer = null
-  let lastProbeKey = ''
 
   let resizeObserver = null
   let resizeFallbackBound = false
@@ -337,12 +335,12 @@ export function createReaderEngine({ container, callbacks = {} } = {}) {
 
     // Được trang cha gọi định kỳ; đọc vùng chọn qua iframe.contentWindow.
     function pollSelection() {
-      if (cleaned || destroyed) return { state: 'none', source: 'poll' }
+      if (cleaned || destroyed) return
       if (timer !== null) {
         clearTimeout(timer)
         timer = null
       }
-      return evaluateSelection('poll')
+      evaluateSelection('poll')
     }
 
     function cleanup() {
@@ -393,40 +391,18 @@ export function createReaderEngine({ container, callbacks = {} } = {}) {
       window.clearInterval(pollTimer)
       pollTimer = null
     }
-    lastProbeKey = ''
   }
 
   function pollSelections() {
     if (destroyed || !ready) return
     pruneDetachedBindings()
 
-    let probe = { state: 'none', quote: '', source: 'poll' }
     for (const entry of Array.from(bindings.values())) {
-      let result = null
       try {
-        result = entry.pollSelection?.()
+        entry.pollSelection?.()
       } catch {
-        result = { state: 'unreadable', quote: '', source: 'poll' }
+        // Lỗi đọc vùng chọn ở một iframe không làm dừng việc dò các iframe khác.
       }
-      if (!result) continue
-      if (result.state === 'selected' || result.state === 'cross-page') {
-        probe = result
-        break
-      }
-      if (result.state === 'unreadable') probe = result
-    }
-
-    const key = `${probe.state}\u0000${probe.quote || ''}`
-    if (key === lastProbeKey) return
-    lastProbeKey = key
-    try {
-      onSelectionProbe?.({
-        state: probe.state,
-        quote: probe.quote || '',
-        source: probe.source || 'poll',
-      })
-    } catch (error) {
-      console.error('Không báo được kết quả dò vùng chọn:', error)
     }
   }
 

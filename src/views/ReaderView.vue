@@ -28,8 +28,6 @@ const location = ref({
 const selected = ref(null)
 const actionNotice = ref('')
 const stageNotice = ref('')
-// Dòng tạm để thử trên iPhone: cho biết trang cha có đọc được vùng chọn không.
-const probeLine = ref('Dòng thử: chưa đọc được vùng chọn.')
 
 // Đối tượng của epub.js phải nằm ngoài hệ thống phản ứng của Vue.
 let engine = null
@@ -97,24 +95,6 @@ function handleCrossPageSelection() {
   showStageNotice('Vùng chọn vắt qua hai trang nên chưa được nhận. Hãy chọn lại gọn trong một trang.')
 }
 
-function describeProbe(probe) {
-  if (probe?.state === 'selected') {
-    const count = probe.quote?.length || 0
-    return `Dòng thử: đọc được vùng chọn (${count} ký tự) bằng kiểm tra định kỳ.`
-  }
-  if (probe?.state === 'cross-page') {
-    return 'Dòng thử: đọc được vùng chọn nhưng vùng chọn vắt qua hai trang.'
-  }
-  if (probe?.state === 'unreadable') {
-    return 'Dòng thử: chưa đọc được vùng chọn trong trang sách.'
-  }
-  return 'Dòng thử: chưa đọc được vùng chọn.'
-}
-
-function handleSelectionProbe(probe) {
-  probeLine.value = describeProbe(probe)
-}
-
 function handleRelocated(nextLocation) {
   location.value = nextLocation
   // Đổi trang hoặc đổi chương (kể cả khi xoay màn hình làm bố cục đổi) thì bản chụp cũ không còn đúng.
@@ -130,7 +110,6 @@ function destroyEngine() {
 function resetReaderState() {
   hideStageNotice()
   clearSelectionState()
-  probeLine.value = 'Dòng thử: chưa đọc được vùng chọn.'
   bookInfo.value = { title: '', author: '', language: '', sectionCount: 0 }
   location.value = {
     page: 1,
@@ -165,9 +144,6 @@ async function startReader() {
       },
       onRelocated(nextLocation) {
         if (token === sessionToken) handleRelocated(nextLocation)
-      },
-      onSelectionProbe(probe) {
-        if (token === sessionToken) handleSelectionProbe(probe)
       },
     },
   })
@@ -320,10 +296,6 @@ onBeforeUnmount(() => {
           {{ stageNotice }}
         </p>
       </Transition>
-
-      <p v-if="isReady" class="reader-probe" role="status" aria-live="polite">
-        {{ probeLine }}
-      </p>
     </main>
 
     <footer

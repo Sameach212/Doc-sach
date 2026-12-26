@@ -2,8 +2,8 @@
 
 - **Phiên bản kế hoạch:** v3 (đã bổ sung dịch theo câu dưới 500 byte, xuất/nhập JSON, kiểm tra chọn chữ iframe và chặn script).
 - **Cập nhật:** 26/12/2026.
-- **Trạng thái:** Đã hoàn thành Bước 1 (khung Vue 3 + Vite, giao diện Thư viện tạm, manifest + icon + thẻ iOS, GitHub Actions deploy GitHub Pages); người dùng đã xác nhận Action xanh và app cài trên iPhone chạy được. Bước 2 đã kiểm tra trên PC (Chromium); trên iPhone thật Safari không chạy event listener trong iframe sandbox nên chưa hiện thanh chọn chữ. Đang thêm cách trang cha kiểm tra vùng chọn định kỳ (`iframe.contentWindow.getSelection()`), giữ nguyên sandbox và phần chặn script, **chờ người dùng thử lại trên iPhone thật** trước khi chốt và sang Bước 3.
-- **Điểm còn treo:** Người dùng **chưa trả lời rõ** “đồng ý” hay “không đồng ý” gửi phần chữ cần dịch tới dịch vụ bên ngoài. Không chặn Bước 1–2; là cổng bắt buộc trước Bước 3. Trong Bước 2 chưa có chức năng dịch và không gửi chữ ra ngoài.
+- **Trạng thái:** Đã hoàn thành Bước 1 (khung Vue 3 + Vite, giao diện Thư viện tạm, manifest + icon + thẻ iOS, GitHub Actions deploy GitHub Pages); người dùng đã xác nhận Action xanh và app cài trên iPhone chạy được. Đã hoàn thành Bước 2: người dùng xác nhận chọn chữ trên iPhone thật đã chạy và tệp thử script không chạy script. Safari iPhone không chạy event listener trong iframe sandbox thiếu `allow-scripts`, nên trang cha kiểm tra vùng chọn định kỳ (`iframe.contentWindow.getSelection()`, 300ms khi màn hình đọc đang mở); sandbox và phần chặn script giữ nguyên, dòng chẩn đoán tạm đã bỏ. Đang làm Bước 3: ô “Dịch thử” với Google (không chính thức) và MyMemory.
+- **Đồng ý gửi chữ ra ngoài:** Người dùng đã xác nhận **đồng ý** (26/12/2026) gửi phần chữ cần dịch tới dịch vụ bên ngoài: Google Translate công khai không chính thức và MyMemory. Cổng bắt buộc trước Bước 3 đã mở. Trong Bước 2 chưa có chức năng dịch và không gửi chữ ra ngoài.
 
 ---
 
@@ -141,6 +141,7 @@ Chỉ chứa vỏ app và thư viện tĩnh (HTML, CSS, JS, epub.js, JSZip, icon
 ### 5.4 Chọn chữ trong iframe (Bước 2 — trọng tâm kiểm tra)
 
 - Mỗi chương là một iframe. Phải gắn sự kiện chọn chữ **bên trong tài liệu của từng iframe**; gắn lại mỗi khi chương được render, gỡ khi chương bị hủy.
+- Safari iOS có thể không chạy event listener bên trong iframe sandbox thiếu `allow-scripts` (gặp ở Bước 2). Vì vậy trang cha kiểm tra vùng chọn định kỳ khoảng 300ms qua `iframe.contentWindow.getSelection()` khi màn hình đọc đang mở, rồi dùng lại logic chụp đoạn chữ + CFI; dừng khi rời màn hình đọc. Không thêm `allow-scripts`.
 - Ưu tiên thử sự kiện `selected` của epub.js; nếu thiếu/không ổn định, lắng nghe trực tiếp `selectionchange`/`pointerup`/`contextmenu` trong iframe. Tránh ghi nhận trùng.
 - Ngay khi vùng chọn ổn định, **chụp lại ngay** đoạn chữ đã chọn và CFI. Khi người dùng chạm nút ngoài iframe, Safari có thể xóa vùng chọn trước khi sự kiện bấm chạy; nút phải dùng bản chụp đã lưu.
 - Thanh thao tác chọn chữ nằm cố định ở đáy màn hình, không dùng bong bóng nổi sát vùng chọn. Các nút: **Đánh dấu**, **Ghi chú**, **Dịch**.
@@ -231,7 +232,7 @@ Ngôn ngữ: nguồn tự nhận biết; đích chỉ có Tiếng Việt và Eng
 
 - `translationConsent` mặc định `false`. Trước lần gửi chữ đầu tiên, hiện thông báo nêu rõ tên (các) dịch vụ nhận chữ và hỏi đồng ý; chỉ gửi sau khi người dùng đồng ý. Có thể tắt lại trong cài đặt; có nút xóa cache dịch.
 - Nếu người dùng không đồng ý gửi ra ngoài: không gọi API dịch; thay bằng nút Sao chép / Chia sẻ đoạn chữ để tự mở app Dịch bên ngoài.
-- Người dùng hiện **chưa xác nhận** đồng ý hay không. Không được tự suy diễn là đồng ý.
+- Người dùng đã xác nhận **đồng ý** (26/12/2026) gửi chữ tới dịch vụ bên ngoài: Google Translate công khai không chính thức và MyMemory. Bước 3 chỉ gửi chữ khi người dùng bấm nút trong ô “Dịch thử”; ở Bước 10 vẫn phải có thông báo đồng ý lần đầu nêu tên dịch vụ trước khi gửi.
 
 #### Nguồn dịch
 
@@ -301,19 +302,20 @@ Làm:
 - Action trên GitHub xanh; URL GitHub Pages mở được trên PC.
 - Trên iPhone, mở URL bằng Safari → Chia sẻ → Thêm vào màn hình chính → mở từ icon thấy giao diện toàn màn hình, tên và icon đúng.
 
-### Bước 2 — epub.js, chọn chữ trong iframe, chặn script (ĐÃ LÀM TRÊN PC — CHỜ NGƯỜI DÙNG THỬ TRÊN IPHONE)
+### Bước 2 — epub.js, chọn chữ trong iframe, chặn script (ĐÃ XONG — người dùng đã xác nhận trên iPhone)
 
 Kết quả đã làm:
 
 - `public/vendor/epubjs/`: epub.js 0.3.93 + JSZip 3.10.2 (bản npm chính thức, ghim phiên bản, có giấy phép, không CDN), nạp bằng thẻ script cục bộ trong `index.html` (JSZip trước epub.js).
 - `src/services/readerEngine.js`: cầu nối epub.js; đặt rõ `allowScriptedContent: false`, iframe chỉ có `sandbox="allow-same-origin"`; dọn DOM từng chương trong bộ nhớ (`src/utils/sanitizeChapter.js`); gắn sự kiện chọn chữ trực tiếp trong tài liệu iframe, chụp ngay đoạn chữ + CFI; từ chối an toàn vùng chọn vắt qua hai trang (`src/utils/selection.js`); tự theo dõi kích thước khung đọc bằng `ResizeObserver` và báo lại vị trí sau khi đổi trang/đổi chương.
 - `src/views/ReaderView.vue`: màn hình đọc tạm toàn màn hình (tiêu đề, tác giả, nút quay lại, trạng thái đang mở/lỗi), nút Trang trước/Trang sau, chỉ báo `Ch. x/y • p/t`; thanh thao tác cố định ở đáy màn hình hiện đoạn chữ + CFI đã chụp, ba nút Đánh dấu/Ghi chú/Dịch chỉ báo bước sẽ làm (chưa lưu, chưa gửi chữ ra ngoài).
+- Trang cha dò vùng chọn định kỳ: `src/services/readerEngine.js` chạy `setInterval` 300ms khi màn hình đọc đang mở, đọc `iframe.contentWindow.getSelection()`, dùng lại logic chụp đoạn chữ + CFI; dừng khi rời màn hình đọc hoặc đóng sách. Event listener trong iframe vẫn giữ cho PC. Không thêm `allow-scripts`, không bật `allowScriptedContent`.
 - `public/test-books/`: `thu-nghiem-script.epub` (EPUB lành tính có script, thuộc tính `on*`, liên kết `javascript:`, iframe/object/embed) và `sach-mau.epub` (truyện ngắn 5 chương), tạo bằng `scripts/build-test-books.mjs`.
 - Chưa có: lưu sách, Dexie, highlight, ghi chú, dịch, offline (thuộc các bước sau).
 
 Đã kiểm tra trên PC (Chromium, dev + `npm run preview`): mở cả hai EPUB thử; iframe thật có `sandbox="allow-same-origin"` trong khi `srcdoc` vẫn còn nguyên script (chứng tỏ sandbox tự chặn); DOM sau dọn không còn `script/iframe/object/embed`, thuộc tính `on*`, liên kết `javascript:`; thử riêng một iframe `allow-same-origin` thì script không chạy, còn `allow-same-origin allow-scripts` thì script chạy (cách thử có hiệu lực); lật trang trong chương, sang chương, lùi về chương trước đúng số trang; chọn từ/câu/đoạn hiện đúng đoạn chữ + CFI, bản chụp còn sau khi vùng chọn gốc bị xóa, chọn xuyên trang bị từ chối kèm thông báo; đổi kích thước khung đọc và giả lập màn hình 390×844 chạy đúng; tệp hỏng hiện lỗi tiếng Việt với nút Thử lại/Quay lại; đóng sách quay lại Thư viện dọn sạch iframe; không có yêu cầu mạng ra ngoài. Chưa thử trên iPhone thật.
 
-Còn chờ người dùng thử trên iPhone (mục 5.4, 5.5): chọn từ/câu/đoạn bằng nhấn giữ và kéo tay nắm; chọn sát lề, dòng cuối, sau khi lật trang; xem menu gốc iOS có che thanh dưới không; bấm Đánh dấu/Ghi chú/Dịch dùng đúng bản chụp; chọn xuyên trang bị từ chối; mở `thu-nghiem-script.epub` thấy nền giấy sáng, không có dòng chữ đỏ “SCRIPT ĐÃ CHẠY”, không có khung tím/xám.
+Đã kiểm tra trên iPhone thật: người dùng xác nhận chọn chữ trên iPhone đã chạy và tệp `thu-nghiem-script.epub` không chạy script. Dòng chẩn đoán tạm “Dòng thử: …” và callback `onSelectionProbe` đã được bỏ sau khi xác nhận; phần dò định kỳ từ trang cha vẫn giữ để chọn chữ tiếp tục chạy trên Safari iOS.
 
 Làm:
 
