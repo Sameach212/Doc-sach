@@ -2,7 +2,7 @@
 
 - **Phiên bản kế hoạch:** v3 (đã bổ sung dịch theo câu dưới 500 byte, xuất/nhập JSON, kiểm tra chọn chữ iframe và chặn script).
 - **Cập nhật:** 26/12/2026.
-- **Trạng thái:** Đã hoàn thành Bước 1 (khung Vue 3 + Vite, giao diện Thư viện tạm, manifest + icon + thẻ iOS, GitHub Actions deploy GitHub Pages); người dùng đã xác nhận Action xanh và app cài trên iPhone chạy được. Đã hoàn thành Bước 2: người dùng xác nhận chọn chữ trên iPhone thật đã chạy và tệp thử script không chạy script. Safari iPhone không chạy event listener trong iframe sandbox thiếu `allow-scripts`, nên trang cha kiểm tra vùng chọn định kỳ (`iframe.contentWindow.getSelection()`, 300ms khi màn hình đọc đang mở); sandbox và phần chặn script giữ nguyên, dòng chẩn đoán tạm đã bỏ. Đã làm Bước 3 trên PC: ô “Dịch thử” với Google (không chính thức) và MyMemory, chia câu dưới 500 byte, hiện nguồn/thời gian/lỗi; đã đẩy lên `main` (commit d092718), **chờ người dùng báo kết quả trên iPhone thật** để chốt nguồn dịch. Đã hoàn thành Bước 4: người dùng xác nhận trên iPhone thật đạt hết (thêm nhiều sách từ Files, thêm lại báo trùng, tắt hẳn app mở lại vẫn còn, xóa đúng); Dexie (`tu-sach` với 4 bảng), kiểm tra bằng epub.js, SHA-256 chống trùng, lưu Blob, danh sách, xóa có xác nhận, xin giữ dữ liệu lâu dài. Đã làm Bước 5 trên PC: mở sách đã lưu từ Thư viện (tải Blob từ Dexie), lưu/khôi phục vị trí đọc (CFI) trong bảng `progress`, lưu khi lật trang và khi vào nền/đóng app; **chờ người dùng thử trên iPhone thật**.
+- **Trạng thái:** Đã hoàn thành Bước 1 (khung Vue 3 + Vite, giao diện Thư viện tạm, manifest + icon + thẻ iOS, GitHub Actions deploy GitHub Pages); người dùng đã xác nhận Action xanh và app cài trên iPhone chạy được. Đã hoàn thành Bước 2: người dùng xác nhận chọn chữ trên iPhone thật đã chạy và tệp thử script không chạy script. Safari iPhone không chạy event listener trong iframe sandbox thiếu `allow-scripts`, nên trang cha kiểm tra vùng chọn định kỳ (`iframe.contentWindow.getSelection()`, 300ms khi màn hình đọc đang mở); sandbox và phần chặn script giữ nguyên, dòng chẩn đoán tạm đã bỏ. Đã làm Bước 3 trên PC: ô “Dịch thử” với Google (không chính thức) và MyMemory, chia câu dưới 500 byte, hiện nguồn/thời gian/lỗi; đã đẩy lên `main` (commit d092718), **chờ người dùng báo kết quả trên iPhone thật** để chốt nguồn dịch. Đã hoàn thành Bước 4: người dùng xác nhận trên iPhone thật đạt hết (thêm nhiều sách từ Files, thêm lại báo trùng, tắt hẳn app mở lại vẫn còn, xóa đúng); Dexie (`tu-sach` với 4 bảng), kiểm tra bằng epub.js, SHA-256 chống trùng, lưu Blob, danh sách, xóa có xác nhận, xin giữ dữ liệu lâu dài. Đã hoàn thành Bước 5: người dùng xác nhận trên iPhone thật đạt hết (mở sách đã lưu, nhớ vị trí đọc, tắt mở app, hai sách nhớ riêng). Đã làm Bước 6 trên PC: nút nhỏ/lớn chữ (5 mức 90–150%), nút sáng/tối, lưu vào localStorage (`fontScale`, `theme`), màu nền và cỡ chữ đi vào nội dung sách qua theme của epub.js (kể cả chương mới), đổi cỡ chữ giữ đoạn đang đọc; **chờ người dùng thử trên iPhone thật**.
 - **Đồng ý gửi chữ ra ngoài:** Người dùng đã xác nhận **đồng ý** (26/12/2026) gửi phần chữ cần dịch tới dịch vụ bên ngoài: Google Translate công khai không chính thức và MyMemory. Cổng bắt buộc trước Bước 3 đã mở. Trong Bước 2 chưa có chức năng dịch và không gửi chữ ra ngoài.
 
 ---
@@ -381,7 +381,7 @@ Làm:
 
 Đã đạt trên iPhone thật (người dùng xác nhận 26/12/2026): thêm nhiều sách từ Files, thêm lại cùng tệp báo đã có trong thư viện, vuốt tắt app rồi mở lại sách vẫn còn đủ, xóa sách đúng.
 
-### Bước 5 — Mở sách đã lưu và nhớ trang (ĐÃ LÀM TRÊN PC — CHỜ NGƯỜI DÙNG THỬ TRÊN IPHONE)
+### Bước 5 — Mở sách đã lưu và nhớ trang (ĐÃ XONG — người dùng đã xác nhận trên iPhone)
 
 Kết quả đã làm (26/12/2026):
 
@@ -409,11 +409,25 @@ Làm:
 
 Đã đạt trên PC: mở sách đã lưu từ Thư viện, lật trang, lưu/khôi phục đúng trang (cả khi đóng hẳn trình duyệt rồi mở lại), hai sách nhớ riêng, lưu ngay khi `pagehide`/ẩn, CFI hỏng mở từ đầu, “Đọc thử không lưu” không ghi vị trí. Còn chờ trên iPhone thật: mở sách đã lưu, đọc đến giữa sách rồi vuốt tắt app mở lại xem có quay đúng đoạn, lật vài trang rồi tắt ngay, hai sách nhớ vị trí riêng.
 
-### Bước 6 — Cỡ chữ và chế độ tối
+Đã đạt trên iPhone thật (người dùng xác nhận 26/12/2026): mở sách đã lưu từ Thư viện, đọc rồi vuốt tắt app mở lại quay đúng đoạn, lật vài trang rồi tắt ngay không mất vị trí, hai sách nhớ vị trí riêng.
+
+### Bước 6 — Cỡ chữ và chế độ tối (ĐÃ LÀM TRÊN PC — CHỜ NGƯỜI DÙNG THỬ TRÊN IPHONE)
+
+Kết quả đã làm (26/12/2026):
+
+- `src/services/settings.js` (mới): đọc/ghi localStorage hai khóa `fontScale` (phần trăm cỡ chữ, 5 mức 90/100/115/130/150%, mặc định 100%) và `theme` (`light`/`dark`). Chưa chọn màu lần nào thì theo cài đặt hệ thống (`prefers-color-scheme`); sau đó nhớ lựa chọn. Dữ liệu sai/thiếu thì về mặc định, không làm lỗi.
+- `src/services/readerEngine.js`: `open(arrayBuffer, { startCfi, appearance })` đăng ký theme `light`/`dark` bằng `rendition.themes.register(...)`, chọn bằng `themes.select(...)` và đặt cỡ chữ bằng `themes.fontSize('130%')` trước khi hiển thị, nên chương đầu và chương mới đều đúng màu, cỡ chữ. Thêm `setTheme(name)` và `setFontSize(percent)`: đổi cỡ chữ xong chờ epub.js xếp lại chữ (2 khung hình + 80ms, có dự phòng 150ms) rồi `display(CFI)` để đoạn đang đọc vẫn nằm trên trang. Màu trong sách: nền sáng `#fffdf8` / chữ `#1f2a24` / liên kết `#1f4d3a`; nền tối `#1b1e1c` / chữ `#ded8cb` / liên kết `#9fd0b8`.
+- `src/views/ReaderView.vue`: hàng công cụ trong chân trang gồm “A−” (nhỏ chữ), chỉ số cỡ chữ (ví dụ “115%”), “A+” (lớn chữ), nút “Tối”/“Sáng” (biểu tượng mặt trăng/mặt trời); nút cỡ chữ tắt khi chưa mở xong sách hoặc đã ở mức nhỏ nhất/lớn nhất. Khung đọc nhận class `is-dark` khi ở chế độ tối. Đổi cỡ chữ/màu nền được lưu ngay và áp cho cả “Đọc thử không lưu”; nếu đổi trong lúc sách đang mở thì áp dụng nốt sau khi mở xong.
+- `src/styles/main.css`: kiểu cho `.reader-tools`, `.tool-button`, `.reader-scale`, `.tool-theme` và bộ quy tắc `.reader-shell.is-dark ...` cho đầu trang, khung đọc, chân trang, lớp chờ/lỗi và thanh thao tác chọn chữ. Bỏ dòng gợi ý “Nhấn giữ vào chữ…” ở chân trang để lấy chỗ cho hàng công cụ.
+- Chưa làm trong Bước 6: nút “Đánh dấu & ghi chú” trong thanh công cụ (thuộc Bước 8, chưa có danh sách); ẩn/hiện thanh công cụ khi chạm giữa trang (Safari iOS không báo sự kiện chạm bên trong iframe về trang cha khi không có `allow-scripts`; sẽ xử lý riêng khi cần, không thêm `allow-scripts`).
 
 Làm: thanh công cụ theo mục 5.3; lưu cài đặt; theme vào tận nội dung sách.
 
 Đạt khi: tắt/mở app vẫn giữ cỡ chữ, sáng/tối; chương mới cũng đúng màu; đổi cỡ chữ không nhảy quá xa khỏi đoạn đang đọc.
+
+Đã kiểm tra trên PC (Chrome headless, màn hình 390×844, bản build `npm run preview`, thao tác qua nút): mở sách đã lưu → nền sáng, cỡ 100% (chữ trong sách 16px, nền `rgb(255,253,248)`); lật sang trang 2 rồi bấm “A+” → 115% (chữ 18,4px, `font-size` 115% trong iframe), bấm “A+” → 130% (20,8px); trang vẫn ở chương 1 (`2/3` → `2/4`) tức đoạn đang đọc vẫn trên trang; bấm “A−” hai lần về 100%; bấm “Tối” → nền trong sách `rgb(27,30,28)`, chữ `rgb(222,216,203)`, nền khung đọc và chân trang tối, nút đổi thành “Sáng”; ở chế độ tối, cỡ 130%, lật sang chương 2 → iframe chương mới cũng nền tối, chữ tối, `font-size` 20,8px (130%); quay lại Thư viện rồi mở lại sách → vẫn tối, cỡ đã chọn; “Đọc thử không lưu” cũng theo cài đặt; đóng hẳn Chrome, mở lại cùng hồ sơ → vẫn nền tối, 100%, quay đúng trang đã đọc; xóa localStorage rồi giả lập hệ thống ở chế độ tối → lần đầu mở sách tự nền tối (chưa ghi `theme`); chọn “Sáng” rồi tải lại trang (hệ thống vẫn tối) → vẫn nền sáng (đã nhớ lựa chọn). Không tràn ngang ở 390px; không có lỗi JavaScript.
+
+Đã đạt trên PC: lưu/khôi phục cỡ chữ và sáng/tối (cả khi đóng hẳn trình duyệt), màu và cỡ chữ vào cả chương mới, lần đầu theo hệ thống rồi nhớ lựa chọn, đổi cỡ chữ vẫn giữ đoạn đang đọc trên trang (số trang có thể đổi vì chữ xếp lại). Còn chờ trên iPhone thật: bấm A−/A+ và Tối/Sáng trong app đã cài, xem chữ và nền sách đổi đúng, chương mới đúng màu, tắt hẳn app mở lại vẫn giữ, đổi cỡ chữ không nhảy xa khỏi đoạn đang đọc.
 
 ### Bước 7 — Highlight câu, đoạn
 

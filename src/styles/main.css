@@ -1118,6 +1118,89 @@ h2 {
   text-align: center;
 }
 
+/* ---------- Cỡ chữ và màu nền (Bước 6) ---------- */
+
+.reader-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+}
+
+.tool-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 46px;
+  min-height: 44px;
+  padding: 0 11px;
+  font-size: 0.82rem;
+  font-weight: 650;
+  line-height: 1.1;
+  color: var(--green-900);
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  background: var(--white);
+  border: 1px solid rgba(31, 77, 58, 0.18);
+  border-radius: 12px;
+  transition:
+    background 0.15s ease,
+    opacity 0.15s ease,
+    transform 0.12s ease;
+}
+
+.tool-button svg {
+  flex: 0 0 auto;
+  width: 17px;
+  height: 17px;
+}
+
+.tool-button:active:not(:disabled) {
+  transform: translateY(1px);
+  background: var(--green-100);
+}
+
+.tool-button:disabled {
+  cursor: default;
+  opacity: 0.42;
+}
+
+.tool-button:focus-visible {
+  outline: 3px solid var(--amber);
+  outline-offset: 2px;
+}
+
+.tool-size {
+  font-size: 0.9rem;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 0.01em;
+}
+
+.tool-size-large {
+  font-size: 1.02rem;
+}
+
+.reader-scale {
+  min-width: 3.4em;
+  font-size: 0.74rem;
+  font-weight: 650;
+  line-height: 1.2;
+  color: var(--ink-soft);
+  text-align: center;
+}
+
+.tool-theme {
+  margin-left: 4px;
+}
+
 .reader-controls {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
@@ -1370,6 +1453,128 @@ h2 {
 .sheet-leave-to {
   opacity: 0;
   transform: translateY(18px);
+}
+
+/* Chế độ tối cho khung đọc; màu nội dung sách đổi qua theme của epub.js. */
+.reader-shell.is-dark {
+  background: #101211;
+}
+
+.reader-shell.is-dark .reader-header {
+  background: linear-gradient(135deg, #0c1915, #143024 58%, #1f4d3a);
+  box-shadow: 0 8px 24px -16px rgba(0, 0, 0, 0.8);
+}
+
+.reader-shell.is-dark .reader-stage {
+  background:
+    radial-gradient(circle at 12% 10%, rgba(224, 168, 79, 0.07), transparent 24rem),
+    #101211;
+}
+
+.reader-shell.is-dark .reader-viewer,
+.reader-shell.is-dark .reader-viewer .epub-container {
+  background: #1b1e1c;
+  box-shadow: 0 0 40px -22px rgba(0, 0, 0, 0.8);
+}
+
+.reader-shell.is-dark .reader-overlay {
+  background: rgba(21, 24, 22, 0.97);
+}
+
+.reader-shell.is-dark .reader-overlay-title {
+  color: #f1ece0;
+}
+
+.reader-shell.is-dark .reader-overlay-text {
+  color: #b8b1a3;
+}
+
+.reader-shell.is-dark .reader-spinner {
+  border-color: rgba(220, 233, 223, 0.16);
+  border-top-color: #9fd0b8;
+}
+
+.reader-shell.is-dark .reader-retry {
+  color: #10231c;
+  background: linear-gradient(180deg, #9fd0b8, #6fb294);
+}
+
+.reader-shell.is-dark .reader-cancel,
+.reader-shell.is-dark .tool-button,
+.reader-shell.is-dark .page-button {
+  color: #dce9df;
+  background: #232826;
+  border-color: rgba(220, 233, 223, 0.16);
+}
+
+.reader-shell.is-dark .tool-button:active:not(:disabled),
+.reader-shell.is-dark .page-button:active:not(:disabled) {
+  background: #2e3532;
+}
+
+.reader-shell.is-dark .reader-scale,
+.reader-shell.is-dark .page-indicator {
+  color: #a9a294;
+}
+
+.reader-shell.is-dark .reader-footer {
+  background: rgba(22, 25, 23, 0.98);
+  border-top-color: rgba(220, 233, 223, 0.12);
+  box-shadow: 0 -10px 24px -22px rgba(0, 0, 0, 0.9);
+}
+
+.reader-shell.is-dark .selection-sheet {
+  background: #1b1e1c;
+  border-top-color: rgba(220, 233, 223, 0.14);
+}
+
+.reader-shell.is-dark .selection-label {
+  color: #9fd0b8;
+}
+
+.reader-shell.is-dark .selection-close {
+  color: #a9a294;
+}
+
+.reader-shell.is-dark .selection-close:active {
+  background: #2a302d;
+}
+
+.reader-shell.is-dark .selection-quote {
+  color: #e7e2d8;
+  background: #232826;
+  border-left-color: #6fb294;
+}
+
+.reader-shell.is-dark .selection-cfi {
+  color: #a9a294;
+}
+
+.reader-shell.is-dark .selection-cfi-label {
+  color: #10231c;
+  background: #9fd0b8;
+}
+
+.reader-shell.is-dark .selection-action {
+  color: #e7e2d8;
+  background: #232826;
+  border-color: rgba(220, 233, 223, 0.14);
+}
+
+.reader-shell.is-dark .selection-action:active {
+  background: #2e3532;
+}
+
+.reader-shell.is-dark .selection-notice {
+  color: #f3d9a8;
+  background: #3a2f1b;
+  border-color: rgba(224, 168, 79, 0.4);
+}
+
+.reader-shell.is-dark .reader-stage-notice {
+  color: #f3d9a8;
+  background: #332a1a;
+  border-color: rgba(224, 168, 79, 0.45);
 }
 
 @media (max-width: 355px) {

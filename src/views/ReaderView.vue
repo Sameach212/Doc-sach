@@ -7,6 +7,14 @@ import {
   markBookOpened,
   saveProgress,
 } from '../services/library.js'
+import {
+  FONT_SCALES,
+  fontSizePercent,
+  loadReaderSettings,
+  normalizeFontIndex,
+  saveFontIndex,
+  saveTheme,
+} from '../services/settings.js'
 
 const props = defineProps({
   // Sách đang mở: { kind: 'trial', file, fileName } hoặc
@@ -37,6 +45,11 @@ const selected = ref(null)
 const actionNotice = ref('')
 const stageNotice = ref('')
 
+// Cài đặt đọc (Bước 6): cỡ chữ và màu nền, nhớ trong localStorage.
+const initialSettings = loadReaderSettings()
+const fontIndex = ref(initialSettings.fontIndex)
+const theme = ref(initialSettings.theme)
+
 const SAVE_DEBOUNCE_MS = 300
 
 // Đối tượng của epub.js phải nằm ngoài hệ thống phản ứng của Vue.
@@ -65,6 +78,10 @@ const displaySubtitle = computed(() => {
 })
 const badgeText = computed(() => (isSavedBook.value ? 'Đã lưu' : 'Đọc thử'))
 const isReady = computed(() => !isLoading.value && !errorMessage.value)
+const isDark = computed(() => theme.value === 'dark')
+const fontPercent = computed(() => fontSizePercent(fontIndex.value))
+const fontCanDecrease = computed(() => fontIndex.value > 0)
+const fontCanIncrease = computed(() => fontIndex.value < FONT_SCALES.length - 1)
 
 const pageLabel = computed(() => {
   const { page, total, index } = location.value
@@ -135,6 +152,26 @@ function queueProgressSave(cfi) {
   pendingCfi = cfi
   window.clearTimeout(saveTimer)
   saveTimer = window.setTimeout(flushProgress, SAVE_DEBOUNCE_MS)
+}
+
+function changeFont(delta) {
+  const next = fontIndex.value + delta
+  if (next < 0 || next >= FONT_SCALES.length || isLoading.value || errorMessage.value) return
+  fontIndex.value = next
+  saveFontIndex(next)
+
+  const current = engine
+  if (!current) return
+  current.setFontSize(fontSizePercent(next)).catch((error) => {
+    console.warn('Không đổi được cỡ chữ:', error)
+  })
+}
+
+function toggleTheme() {
+  const next = isDark.value ? 'light' : 'dark'
+  theme.value = next
+  saveTheme(next)
+  engine?.setTheme(next)
 }
 
 function handleVisibilityChange() {
@@ -238,7 +275,8 @@ async function startReader() {
       if (token !== sessionToken) return
     }
 
-    const info = await currentEngine.open(arrayBuffer, { startCfi })
+    const appearance = { fontSize: fontPercent.value, theme: theme.value }
+    const info = await currentEngine.open(arrayBuffer, { startCfi, appearance })
     if (token !== sessionToken) return
 
     bookInfo.value = {
@@ -246,6 +284,14 @@ async function startReader() {
       author: info.author || '',
       language: info.language || '',
       sectionCount: info.sectionCount || 0,
+    }
+
+    // Nếu người dùng đổi cỡ chữ/màu nền trong lúc sách đang mở thì áp dụng nốt.
+    if (appearance.theme !== theme.value) currentEngine.setTheme(theme.value)
+    if (appearance.fontSize !== fontPercent.value) {
+      currentEngine.setFontSize(fontPercent.value).catch((error) => {
+        console.warn('Không áp dụng được cỡ chữ đã chọn:', error)
+      })
     }
 
     if (isSavedBook.value) {
@@ -333,7 +379,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="reader-shell">
+  <div class="reader-shell" :class="{ 'is-dark': isDark }">
     <header class="reader-header">
       <button class="reader-back" type="button" aria-label="Quay lại thư viện" @click="goBack">
         <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false">
@@ -405,7 +451,63 @@ onBeforeUnmount(() => {
       :class="{ 'is-covered': Boolean(selected) }"
       :aria-hidden="selected ? 'true' : undefined"
     >
-      <p class="reader-hint">Nhấn giữ vào chữ để chọn từ, câu hoặc đoạn</p>
+      <div class="reader-tools" role="group" aria-label="Cỡ chữ và màu nền">
+        <button
+          class="tool-button"
+          type="button"
+          aria-label="Chữ nhỏ hơn"
+          :disabled="!isReady || !fontCanDecrease"
+          @click="changeFont(-1)"
+        >
+          <span class="tool-size" aria-hidden="true">A−</span>
+        </button>
+        <span class="reader-scale" aria-live="polite">{{ fontPercent }}%</span>
+        <button
+          class="tool-button"
+          type="button"
+          aria-label="Chữ lớn hơn"
+          :disabled="!isReady || !fontCanIncrease"
+          @click="changeFont(1)"
+        >
+          <span class="tool-size tool-size-large" aria-hidden="true">A+</span>
+        </button>
+        <button
+          class="tool-button tool-theme"
+          type="button"
+          :aria-label="isDark ? 'Chuyển sang nền sáng' : 'Chuyển sang nền tối'"
+          :aria-pressed="isDark"
+          @click="toggleTheme"
+        >
+          <svg v-if="isDark" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+            <circle
+              cx="10"
+              cy="10"
+              r="3.6"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+            />
+            <path
+              d="M10 2.2v2M10 15.8v2M2.2 10h2M15.8 10h2M4.5 4.5l1.4 1.4M14.1 14.1l1.4 1.4M15.5 4.5l-1.4 1.4M5.9 14.1l-1.4 1.4"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+            />
+          </svg>
+          <svg v-else viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+            <path
+              d="M15.8 12.3A6.6 6.6 0 0 1 7.7 4.2a6.8 6.8 0 1 0 8.1 8.1Z"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linejoin="round"
+            />
+          </svg>
+          <span>{{ isDark ? 'Sáng' : 'Tối' }}</span>
+        </button>
+      </div>
+
       <div class="reader-controls">
         <button
           class="page-button"

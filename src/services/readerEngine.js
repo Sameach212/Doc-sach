@@ -17,6 +17,34 @@ const GESTURE_SETTLE_MS = 80
 const SELECTION_POLL_MS = 300
 const CFI_PATTERN = /^epubcfi\(.+\)$/
 
+// Giao diện đọc (Bước 6): màu nền và màu chữ đi vào nội dung sách qua cơ chế
+// theme của epub.js, nên chương mới lật tới cũng đúng màu.
+const READER_THEMES = {
+  light: {
+    html: { 'background-color': '#fffdf8 !important' },
+    body: { 'background-color': '#fffdf8 !important', color: '#1f2a24 !important' },
+    a: { color: '#1f4d3a !important' },
+  },
+  dark: {
+    html: { 'background-color': '#1b1e1c !important' },
+    body: { 'background-color': '#1b1e1c !important', color: '#ded8cb !important' },
+    a: { color: '#9fd0b8 !important' },
+  },
+}
+
+const FONT_SIZE_MIN = 80
+const FONT_SIZE_MAX = 200
+
+function normalizeThemeName(name) {
+  return name === 'dark' ? 'dark' : 'light'
+}
+
+function fontSizeValue(percent) {
+  const value = Number(percent)
+  if (!Number.isFinite(value)) return '100%'
+  return `${Math.min(FONT_SIZE_MAX, Math.max(FONT_SIZE_MIN, Math.round(value)))}%`
+}
+
 // Chỉ nhận chuỗi có dạng CFI cơ bản; CFI sai định dạng thì bỏ qua, mở từ đầu sách.
 function isPlausibleCfi(value) {
   return (
@@ -67,6 +95,7 @@ export function createReaderEngine({ container, callbacks = {} } = {}) {
   let opening = false
   let ready = false
   let destroyed = false
+  let currentCfi = ''
 
   let pollTimer = null
 
@@ -498,6 +527,8 @@ export function createReaderEngine({ container, callbacks = {} } = {}) {
     const page = Number(displayed.page) || 1
     const total = Number(displayed.total) || 1
 
+    if (start.cfi) currentCfi = start.cfi
+
     try {
       onRelocated?.({
         page,
@@ -601,6 +632,7 @@ export function createReaderEngine({ container, callbacks = {} } = {}) {
 
   function releaseResources() {
     ready = false
+    currentCfi = ''
     stopSelectionPolling()
     stopObservingContainerSize()
     cleanupAllBindings()
@@ -686,6 +718,14 @@ export function createReaderEngine({ container, callbacks = {} } = {}) {
         height: Math.max(1, Math.floor(container.clientHeight)),
       })
       rendition = createdRendition
+
+      // Đăng ký và chọn theme, cỡ chữ trước khi hiển thị để chương đầu và các
+      // chương sau đều dùng đúng màu, cỡ chữ.
+      const themes = createdRendition.themes
+      themes.register('light', READER_THEMES.light)
+      themes.register('dark', READER_THEMES.dark)
+      themes.select(normalizeThemeName(options?.appearance?.theme))
+      themes.fontSize(fontSizeValue(options?.appearance?.fontSize))
 
       createdRendition.hooks.content.register(handleContent)
       createdRendition.hooks.unloaded.register(handleUnloaded)
@@ -773,6 +813,47 @@ export function createReaderEngine({ container, callbacks = {} } = {}) {
     pruneDetachedBindings()
   }
 
+  function setTheme(name) {
+    if (destroyed || !rendition) return false
+    try {
+      rendition.themes.select(normalizeThemeName(name))
+      return true
+    } catch (error) {
+      console.warn('Không đổi được màu nền sách:', error)
+      return false
+    }
+  }
+
+  // Đổi cỡ chữ: giữ lại đoạn đang đọc, đưa đoạn đó về đầu trang sau khi xếp lại chữ.
+  async function setFontSize(percent) {
+    if (destroyed || !rendition || !ready) return false
+    const anchorCfi = currentCfi
+
+    try {
+      rendition.themes.fontSize(fontSizeValue(percent))
+    } catch (error) {
+      console.warn('Không đổi được cỡ chữ:', error)
+      return false
+    }
+
+    // Chờ epub.js xếp lại chữ theo cỡ mới rồi mới đặt lại vị trí.
+    await waitTwoFrames()
+    await new Promise((resolve) => window.setTimeout(resolve, 80))
+    if (destroyed || !rendition) return false
+
+    if (anchorCfi && isPlausibleCfi(anchorCfi)) {
+      try {
+        await displayWithGuard(rendition, anchorCfi)
+      } catch (error) {
+        if (destroyed) return false
+        console.warn('Không giữ được đúng vị trí sau khi đổi cỡ chữ:', error)
+      }
+    }
+    if (destroyed) return false
+    scheduleLocationRefresh()
+    return true
+  }
+
   function destroy() {
     if (destroyed) return
     destroyed = true
@@ -795,6 +876,8 @@ export function createReaderEngine({ container, callbacks = {} } = {}) {
     open,
     next,
     prev,
+    setTheme,
+    setFontSize,
     clearNativeSelection,
     destroy,
     getSecurityReport,
