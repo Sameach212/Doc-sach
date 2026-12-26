@@ -1,0 +1,56 @@
+# AGENTS.md — Hướng dẫn làm việc trong dự án
+
+## Đọc trước khi làm
+
+- Đọc `PLAN.md` trước khi thay đổi bất cứ thứ gì. `PLAN.md` là nguồn chuẩn của kiến trúc, dữ liệu, bảo mật và tiêu chí nghiệm thu.
+- Chỉ làm đúng bước người dùng yêu cầu; không tự làm sang bước sau. Mỗi bước phải để lại bản chạy được và có tiêu chí kiểm tra rõ ràng.
+- Khi hoàn thành một bước, cập nhật trạng thái trong `PLAN.md` nếu việc đó đúng với yêu cầu của người dùng.
+
+## Trạng thái hiện tại
+
+- **Đã xong Bước 1:** khung Vue 3 + Vite + JavaScript, giao diện Thư viện tạm, manifest + icon + thẻ iOS, GitHub Actions deploy GitHub Pages. Chưa có service worker/offline.
+- **Bước tiếp theo:** Bước 2 — đưa epub.js + JSZip vào dự án, kiểm tra chọn chữ trong iframe trên Safari iPhone, chặn script trong sách. Chưa làm gì của Bước 2.
+- **Điểm chờ:** người dùng **chưa xác nhận** đồng ý hay không đồng ý gửi phần chữ cần dịch tới dịch vụ bên ngoài. Không gọi API dịch hoặc làm phần gửi chữ ra ngoài cho tới khi có xác nhận rõ ràng.
+
+## Stack và ràng buộc
+
+- Giao diện: Vue 3 + Vite + JavaScript (không TypeScript), single-file component, CSS thuần với biến màu. Không dùng UI kit nặng, không dùng Vue Router ở v1 nếu chưa hỏi.
+- Pinia, Dexie, vite-plugin-pwa, Vitest được thêm đúng ở bước cần dùng; không cài trước hàng loạt.
+- epub.js + JSZip: bản phát hành chính thức, ghim phiên bản, đặt trong `public/vendor/epubjs/` kèm giấy phép. **Không dùng CDN.**
+- Không thêm framework/thư viện lớn ngoài stack đã chốt nếu chưa hỏi. Ưu tiên giải pháp nhẹ cho máy yếu.
+- Không đưa sách cá nhân, ghi chú, bản dịch, khóa API vào repo. Repo GitHub Pages là công khai.
+
+## Lệnh và môi trường
+
+- Trên máy Windows hiện tại, Node/npm/Git có thể chưa có trong `PATH`. Dùng đường dẫn đầy đủ hoặc thêm vào `PATH` trong lệnh:
+  - Node: `C:\Program Files\node.exe`
+  - npm: `C:\Program Files\npm.cmd`
+  - Git: `C:\Program Files\Git\cmd\git.exe`
+- Chạy local: `npm run dev` (Vite), build: `npm run build`, xem bản build: `npm run preview`.
+- `vite.config.js` tự chọn `base`: local là `/`; trên GitHub Actions là `/<tên-repo>/`, riêng repo dạng `<tài-khoản>.github.io` là `/`.
+- Deploy: đẩy lên nhánh `main` → GitHub Actions build và deploy `dist/` lên GitHub Pages. Nguồn Pages phải là **GitHub Actions**. Không sửa tay thư mục `dist/` (đã nằm trong `.gitignore`).
+- Không cần build local để phát hành; Action trên GitHub làm việc đó.
+
+## Bảo mật và dữ liệu
+
+- **Không bật `allowScriptedContent`.** Iframe nội dung sách chỉ được có quyền `allow-same-origin`; không có `allow-scripts`, `allow-popups`, `allow-top-navigation`, `allow-forms`, `allow-modals`, `allow-downloads`.
+- Khi mỗi chương được nạp vào DOM hiển thị: gỡ `script`, thuộc tính `on*`, liên kết `javascript:`, thẻ `iframe`, `object`, `embed`. Chỉ sửa bản trong bộ nhớ, không sửa file EPUB đã lưu.
+- `translationConsent` mặc định `false`. Chỉ gửi chữ ra dịch vụ ngoài sau khi người dùng đồng ý rõ ràng; thông báo phải nêu tên dịch vụ nhận chữ. Không tự ý chuyển sang nhà cung cấp khác chưa được nêu tên.
+- IndexedDB (Dexie): `books` (Blob gốc + metadata + dấu vân tay SHA-256), `progress`, `annotations`, `translations`. Cài đặt nhỏ trong localStorage. Không lưu sách dạng base64; không cache sách vào Cache Storage.
+- Vị trí đọc: khôi phục CFI xong mới bật ghi vị trí mới; lưu khi lật trang, khi app vào nền hoặc đóng.
+- Xuất/nhập JSON: kiểm tra dữ liệu, xem trước, ghép theo dấu vân tay sách + CFI, ghi theo giao dịch; không tự xóa dữ liệu đang có.
+- Ghi chú và bản dịch hiển thị dưới dạng văn bản thuần; không dùng `v-html` cho nội dung người dùng/sách.
+
+## Quy ước code
+
+- Vue: `<script setup>`, JavaScript, tên file/thành phần rõ nghĩa; giao diện và thông báo lỗi bằng tiếng Việt, ngắn gọn, dễ hiểu.
+- Giữ đối tượng `book`/`rendition` của epub.js ngoài Pinia và ngoài hệ thống phản ứng của Vue; dọn bộ nhớ và thu hồi URL tạm khi đóng sách.
+- Không dùng font hoặc tài nguyên từ CDN. Icon và tài nguyên tĩnh nằm trong `public/`.
+- Hàm xử lý chữ, chia câu, mã cache, CFI nên tách khỏi giao diện để test bằng Vitest khi có.
+- Luôn chạy `npm run build` sau khi sửa code. Không tuyên bố đã kiểm tra trên iPhone thật nếu chưa có người dùng xác nhận; chỉ ghi rõ phần đã kiểm tra trên PC và phần cần người dùng thử trên iPhone.
+
+## Khi báo cáo hoàn thành
+
+- Nêu file đã tạo/sửa, cách chạy thử trên PC, cách kiểm tra trên iPhone và các điểm còn hạn chế.
+- Không làm sang bước sau khi người dùng yêu cầu dừng.
+- Commit rõ ràng sau mỗi bước (ví dụ `Bước 1: khung Vue + GitHub Pages`).

@@ -1,0 +1,445 @@
+# PLAN — Web app đọc EPUB cá nhân trên iPhone
+
+- **Phiên bản kế hoạch:** v3 (đã bổ sung dịch theo câu dưới 500 byte, xuất/nhập JSON, kiểm tra chọn chữ iframe và chặn script).
+- **Cập nhật:** 26/12/2026.
+- **Trạng thái:** Đã hoàn thành Bước 1 (khung Vue 3 + Vite, giao diện Thư viện tạm, manifest + icon + thẻ iOS, GitHub Actions deploy GitHub Pages). Bước 2 chưa bắt đầu.
+- **Điểm còn treo:** Người dùng **chưa trả lời rõ** “đồng ý” hay “không đồng ý” gửi phần chữ cần dịch tới dịch vụ bên ngoài. Không chặn Bước 1–2; là cổng bắt buộc trước Bước 3.
+
+---
+
+## 1. Mục tiêu và phạm vi
+
+Web app chỉ một người dùng, chạy trên iPhone, cài ra màn hình chính (PWA), đọc offline, đưa lên GitHub Pages, không dùng server trả phí.
+
+Tính năng v1:
+
+1. Thêm sách mới bất cứ lúc nào bằng file EPUB riêng trên iPhone (ứng dụng Files).
+2. Lưu sách và vị trí đang đọc bằng IndexedDB.
+3. Đọc EPUB bằng epub.js; lật trang bằng nút/chạm; cử chỉ vuốt chỉ thêm nếu ổn định trên iPhone.
+4. Đổi cỡ chữ, chế độ tối.
+5. Highlight câu, đoạn.
+6. Ghi chú cho một chữ, một câu hoặc một đoạn.
+7. Dịch Anh ↔ Việt khi bấm, chỉ hai ngôn ngữ đích: Tiếng Việt và English.
+8. Xuất và nhập ghi chú, đánh dấu ra file JSON.
+9. PWA cài ra màn hình chính, đọc được khi offline, có thông báo cập nhật phiên bản.
+
+Không làm ở v1:
+
+- Đồng bộ nhiều thiết bị, tài khoản, máy chủ.
+- Dịch tự động cả cuốn hoặc trang song ngữ toàn chương.
+- DRM, PDF, audiobook, tìm kiếm toàn văn, mục lục nâng cao.
+- Highlight xuyên nhiều trang.
+- Ứng dụng native App Store.
+
+---
+
+## 2. Stack đã chốt
+
+| Phần | Dùng gì | Ghi chú |
+|---|---|---|
+| Giao diện | Vue 3 + Vite + JavaScript | Single-file component; không TypeScript ở v1; CSS thuần với biến màu, không UI kit nặng |
+| Trạng thái ứng dụng | Pinia | Không đặt đối tượng `rendition`/`book` của epub.js vào Pinia |
+| IndexedDB | Dexie | Bọc IndexedDB; dùng chung một cơ sở dữ liệu có phiên bản |
+| Đọc EPUB | epub.js + JSZip | Bản phát hành chính thức, ghim phiên bản, đặt trong `public/vendor/epubjs/`, kèm giấy phép; không dùng CDN |
+| PWA | vite-plugin-pwa (Workbox) | Sinh service worker, precache vỏ app; dùng chế độ hỏi trước khi cập nhật |
+| Điều hướng | Chưa dùng Vue Router | Chỉ hai màn hình Thư viện và Đọc sách; có thể thêm router sau |
+| Kiểm thử | Vitest cho hàm thuần; thử thật trên iPhone | Không dùng công cụ test trình duyệt nặng |
+| Đưa lên mạng | GitHub Actions build rồi deploy GitHub Pages | Repo công khai; máy yếu không phải tự build khi phát hành |
+
+Nguyên tắc phụ thuộc: càng ít thư viện càng tốt. Không thêm thư viện mới nếu chưa thật cần.
+
+---
+
+## 3. Kiến trúc
+
+```text
+src/
+  views/         LibraryView.vue, ReaderView.vue
+  components/    ReaderToolbar, SelectionBar, NoteSheet,
+                 TranslationSheet, AnnotationsPanel, UpdateBanner
+  stores/        library, reader, annotations, settings, translation
+  db/            db.js (Dexie)
+  services/      readerEngine.js, translation/
+  utils/         cfi.js, text.js, sentence.js
+public/
+  vendor/epubjs/ epub.min.js, jszip.min.js, giấy phép
+  icons/
+  manifest.webmanifest (ở Bước 1; có thể chuyển cho plugin quản lý ở Bước 11)
+```
+
+Ranh giới quan trọng:
+
+- **Vue** vẽ nút bấm, thanh công cụ, bảng ghi chú, bảng dịch, thông báo.
+- **epub.js** vẽ nội dung sách trong iframe của từng chương. Vue không trực tiếp can thiệp vào DOM bên trong sách.
+- Một lớp cầu nối trong `services/readerEngine.js` và các composable liên quan lắng nghe chọn chữ, vẽ/xóa đánh dấu, báo sự kiện về Vue.
+- Đối tượng epub.js được giữ ngoài hệ thống phản ứng của Vue để tránh lỗi và nặng máy.
+
+Mở app vào Thư viện; chạm sách để vào Đọc sách. Chưa cần định tuyến URL.
+
+---
+
+## 4. Dữ liệu
+
+### 4.1 IndexedDB (Dexie)
+
+| Bảng | Khóa | Trường chính |
+|---|---|---|
+| `books` | `id` | `id`, `fingerprint`, `title`, `author`, `language`, `fileName`, `blob`, `size`, `addedAt`, `lastOpenedAt` |
+| `progress` | `bookId` | `bookId`, `cfi`, `updatedAt` |
+| `annotations` | `id` | `id`, `bookId`, `cfiRange`, `spineHref`, `quote`, `color` (có thể trống), `note` (có thể có), `createdAt`, `updatedAt` |
+| `translations` | `key` | `key`, `sourceText`, `translatedText`, `sourceLang`, `targetLang`, `provider`, `createdAt` |
+
+- `blob`: lưu nguyên file EPUB gốc, không chuyển base64.
+- `fingerprint`: SHA-256 của toàn bộ byte file EPUB, tính khi nhập sách; dùng để chống trùng và gắn lại ghi chú sau khi cài lại. Nếu đã có sách cùng dấu vân tay: báo đã tồn tại, không thêm bản trùng.
+- `annotations`: mỗi vùng CFI chỉ có tối đa một bản ghi. Một bản ghi biểu diễn được: chỉ highlight (có màu, không ghi chú), chỉ ghi chú (có `note`, màu có thể trống), hoặc cả hai.
+- Xóa sách: xóa luôn `progress` và `annotations` của sách đó. Cache dịch là dùng chung, có thể xóa trong phần cài đặt.
+- Lưu vị trí/đánh dấu ngay khi thay đổi; không chờ đóng app.
+
+### 4.2 localStorage
+
+Chỉ lưu cài đặt nhỏ để đọc ngay khi mở app:
+
+- `fontScale`: khoảng 5 mức.
+- `theme`: `light` hoặc `dark`; lần đầu theo cài đặt hệ thống, sau đó nhớ lựa chọn.
+- `translationConsent`: mặc định **false**.
+- `translationTarget`: tuỳ chọn gần nhất.
+
+### 4.3 Cache của service worker
+
+Chỉ chứa vỏ app và thư viện tĩnh (HTML, CSS, JS, epub.js, JSZip, icon, manifest). Không chứa sách, đánh dấu, ghi chú, bản dịch. Không chặn/cache các request gọi API dịch.
+
+---
+
+## 5. Thiết kế tính năng
+
+### 5.1 Thư viện và thêm sách
+
+- Nút “Thêm sách” mở bộ chọn file của iPhone; chấp nhận `.epub,application/epub+zip`. Kiểm tra thực tế trên iOS vì đôi khi file EPUB bị làm mờ nếu MIME không khớp; có thể cần thêm `application/octet-stream` hoặc kiểm tra phần mở rộng.
+- Luồng nhập: chọn file → kiểm tra bằng epub.js → lấy metadata (tên, tác giả, ngôn ngữ) nếu có, thiếu thì lấy tên file → tính dấu vân tay → nếu trùng báo đã có → lưu `blob` + metadata vào Dexie → hiện trong thư viện.
+- Hủy chọn file không làm thay đổi gì. File hỏng/DRM báo lỗi tiếng Việt, không lưu.
+- Danh sách sắp xếp theo lần đọc gần nhất; có nút xóa kèm xác nhận.
+- Xin trình duyệt giữ dữ liệu lâu dài nếu hỗ trợ; hiển thị ghi chú dữ liệu chỉ nằm trên máy.
+
+### 5.2 Đọc sách và vị trí
+
+- Mở sách từ Dexie bằng URL tạm của Blob; đóng sách thì hủy rendition/book và thu hồi URL. Chỉ mở một sách một lúc.
+- Có trạng thái đang tải, lỗi mở sách; quay lại thư viện không làm mất vị trí.
+- Lưu CFI khi `relocate` (gộp bằng debounce) và lưu ngay khi app chuyển nền/đóng (`visibilitychange`, `pagehide`).
+- Khi mở sách: khôi phục CFI trước, sau khi khôi phục xong mới cho phép ghi vị trí mới (tránh ghi đè về trang đầu). CFI lỗi/không hợp lệ: mở từ đầu, không làm sập app.
+- Không tạo bảng `locations` toàn sách hay tính phần trăm trong v1.
+
+### 5.3 Cỡ chữ, chế độ tối, lật trang
+
+- Thanh công cụ: quay lại, nhỏ chữ, lớn chữ, sáng/tối, danh sách đánh dấu & ghi chú. Ẩn/hiện khi chạm giữa trang; chừa vùng an toàn tai thỏ.
+- Áp dụng cỡ chữ và màu bằng cơ chế theme của epub.js để màu đi vào cả nội dung iframe, kể cả chương mới lật tới.
+- Màu highlight phải đọc rõ ở cả nền sáng và tối.
+- Lật trang: nút hoặc vùng chạm trái/phải là chính; vuốt chỉ thêm sau khi đã thử ổn định trên Safari iPhone.
+
+### 5.4 Chọn chữ trong iframe (Bước 2 — trọng tâm kiểm tra)
+
+- Mỗi chương là một iframe. Phải gắn sự kiện chọn chữ **bên trong tài liệu của từng iframe**; gắn lại mỗi khi chương được render, gỡ khi chương bị hủy.
+- Ưu tiên thử sự kiện `selected` của epub.js; nếu thiếu/không ổn định, lắng nghe trực tiếp `selectionchange`/`pointerup`/`contextmenu` trong iframe. Tránh ghi nhận trùng.
+- Ngay khi vùng chọn ổn định, **chụp lại ngay** đoạn chữ đã chọn và CFI. Khi người dùng chạm nút ngoài iframe, Safari có thể xóa vùng chọn trước khi sự kiện bấm chạy; nút phải dùng bản chụp đã lưu.
+- Thanh thao tác chọn chữ nằm cố định ở đáy màn hình, không dùng bong bóng nổi sát vùng chọn. Các nút: **Đánh dấu**, **Ghi chú**, **Dịch**.
+- v1 chỉ nhận vùng chọn nằm gọn trong một trang đang hiện. Chọn xuyên trang: báo nhẹ, yêu cầu chọn lại. Không tự cắt rồi ghép.
+- Thử trên app đã cài ở iPhone thật:
+  - Nhấn giữ chọn một từ; kéo tay nắm chọn một câu, một đoạn.
+  - Chọn sát lề, dòng cuối, sau khi lật trang, sau khi đổi cỡ chữ.
+  - Menu gốc của iOS (Copy/Look Up) có che thanh dưới không.
+  - Chạm nút “Đánh dấu” có dùng đúng bản chụp vùng chọn không.
+  - Chọn xuyên trang có bị từ chối an toàn không.
+- **Điều kiện đi tiếp:** chọn từ/câu/đoạn ổn định, lấy đúng đoạn chữ + CFI. Nếu không đạt, dừng lại sửa hướng chọn chữ trước khi làm highlight/ghi chú.
+
+### 5.5 Chặn script trong sách
+
+Sách EPUB là nội dung không đáng tin (kể cả sách tải từ nguồn quen thuộc).
+
+Rủi ro khi bật `allowScriptedContent`:
+
+- Script trong EPUB được chạy. Vì epub.js cần iframe cùng nguồn gốc (`allow-same-origin`), script trong sách có thể đọc/sửa/xóa sách, ghi chú trong IndexedDB, đọc dữ liệu app, gửi dữ liệu ra mạng hoặc sửa giao diện giả mạo.
+- Dù không cùng nguồn gốc, script vẫn có thể làm treo máy, tự chuyển trang, mở nội dung lừa đảo.
+- **Không bật `allowScriptedContent` cho sách cá nhân.**
+
+Cách chặn (nhiều lớp):
+
+1. Đặt rõ `allowScriptedContent: false` (không chỉ dựa vào mặc định). Kiểm tra iframe thực tế chỉ có quyền `allow-same-origin`; không có `allow-scripts`, `allow-popups`, `allow-top-navigation`, `allow-forms`, `allow-modals`, `allow-downloads`.
+2. Khi mỗi chương được nạp vào DOM hiển thị: gỡ thẻ `script`, mọi thuộc tính sự kiện `on*`, liên kết `javascript:`, và các thẻ nhúng `iframe`, `object`, `embed`. Chỉ sửa bản trong bộ nhớ đang hiển thị; không sửa file EPUB đã lưu. Làm lại cho từng chương.
+3. Dùng một EPUB thử lành tính có script cố tình hiện dòng “SCRIPT ĐÃ CHẠY” / đổi màu trang, kèm thuộc tính sự kiện và liên kết `javascript:`. Xác nhận không có dấu hiệu nào chạy. Kiểm tra riêng từng lớp để chắc chắn sandbox tự nó đã chặn, không bị bước dọn DOM che lỗi cấu hình.
+4. Kiểm tra sandbox trên PC bằng DevTools; trên iPhone dùng EPUB thử làm bằng chứng quan sát được.
+
+Lưu ý còn lại: chặn script chưa chặn ảnh/font/CSS trong sách trỏ ra địa chỉ ngoài. Nếu muốn chặn cả tài nguyên ngoài, làm bước tăng cường riêng và thử kỹ để không làm hỏng sách hợp lệ. CSP chỉ là lớp phụ trợ, không thay sandbox.
+
+### 5.6 Highlight
+
+- Từ thanh chọn chữ: bấm **Đánh dấu** → chọn một trong các màu (ví dụ vàng, xanh lá, xanh dương, hồng).
+- Lưu bản ghi vào `annotations`; vẽ highlight bằng cơ chế annotation của epub.js.
+- Mỗi lần lật sang section mới phải vẽ lại highlight thuộc section đó; tránh vẽ trùng khi render lại. Gỡ đúng overlay khi xóa.
+- Chạm vào highlight: mở bảng thao tác gồm đổi màu, thêm/sửa ghi chú, dịch, xóa.
+- Highlight phải còn đúng chỗ sau khi: lật đi lật lại, đổi cỡ chữ, đổi sáng/tối, tắt hẳn app rồi mở lại.
+- CFI không còn vẽ được: không tự xóa; giữ bản ghi trong danh sách và báo không hiển thị được.
+
+### 5.7 Ghi chú
+
+- Từ thanh chọn chữ: bấm **Ghi chú** → bảng nhập hiện đoạn chữ đã chọn (nguyên văn) và ô nhập ghi chú → lưu.
+- Ghi chú lưu chung bản ghi với highlight. Ghi chú không có màu: gạch chân kèm dấu nhỏ; có màu thì vừa highlight vừa gạch chân.
+- Chạm vào chữ có ghi chú: mở bản xem/sửa/xóa ghi chú.
+- Nút “Đánh dấu & ghi chú” mở danh sách của sách đang đọc: đoạn trích, nội dung ghi chú, màu, thời gian; chạm vào một mục thì nhảy tới đúng vị trí trong sách.
+- Hỗ trợ ghi chú cho một chữ, một câu, một đoạn. Ghi chú là văn bản thuần, hiển thị bằng nội suy văn bản của Vue, không dùng HTML.
+
+### 5.8 Xuất và nhập JSON
+
+Mục đích: sao lưu/khôi phục ghi chú và đánh dấu, kể cả sau khi cài lại app. Không chứa nội dung EPUB, vị trí đang đọc hay cache dịch.
+
+Định dạng (phiên bản 1):
+
+- Phần đầu: tên định dạng, `version: 1`, `exportedAt`.
+- `books[]`: `bookFingerprint`, `title`, `author`, `fileName`, `annotations[]`.
+- Mỗi annotation: `uid`, `cfiRange`, `spineHref`, `quote`, `color`, `note`, `createdAt`, `updatedAt`.
+- Xuất UTF-8, có thể đọc bằng mắt; tên file có ngày, đuôi `.json`.
+
+Xuất:
+
+- Xuất toàn bộ thư viện hoặc chỉ sách đang đọc. Cùng một định dạng.
+- Trên iPhone ưu tiên Web Share API với file JSON để lưu vào Files/iCloud Drive; nếu không dùng được thì tải file theo cách thông thường. Thử cả hai trong app đã cài.
+
+Nhập:
+
+- Chọn file JSON từ Files; thử thực tế xem bộ chọn file iOS có làm mờ file `.json` không; điều chỉnh `accept` nếu cần.
+- Kiểm tra file: JSON hợp lệ, đúng tên định dạng, `version` được hỗ trợ, giới hạn dung lượng file, giới hạn độ dài ghi chú/đoạn trích, màu hợp lệ, CFI là chuỗi hợp lệ. File sai cấu trúc/phiên bản: từ chối toàn bộ, báo rõ. Bản ghi lỗi riêng lẻ: báo số lượng và bỏ qua sau khi người dùng xem trước.
+- Ghép sách theo `bookFingerprint`. Sách không có trong thư viện: liệt kê tên, không nhập cho sách đó, không tự gắn sang sách khác. Người dùng thêm EPUB còn thiếu rồi nhập lại.
+- Ghép annotation theo (`bookFingerprint`, `cfiRange`):
+  - Chưa có: thêm mới.
+  - Đã có: bản có `updatedAt` mới hơn thắng; cũ hơn hoặc bằng thì bỏ qua. Vì vậy nhập lại cùng file không tạo bản trùng.
+- Hiện bản xem trước trước khi ghi: số sách khớp, sách thiếu, thêm mới, cập nhật, bỏ qua, bản ghi lỗi. Chỉ ghi khi xác nhận; ghi trong một giao dịch, được hết hay không được gì.
+- Không xóa đánh dấu đang có nếu file không nhắc tới. Đây là nhập bổ sung/cập nhật, không phải khôi phục nguyên trạng. Muốn khôi phục đúng bản sao lưu: nhập sau khi cài lại, hoặc sau khi đã xóa đánh dấu hiện có.
+- Không ghi đè vị trí đang đọc hoặc cache dịch.
+- Ghi chú hiển thị văn bản thuần; chấp nhận tiếng Việt, emoji, xuống dòng, dấu ngoặc kép.
+
+Quy trình khôi phục sau khi cài lại: thêm lại EPUB vào thư viện → app tính đúng dấu vân tay → nhập JSON → ghi chú/đánh dấu gắn lại đúng sách, đúng vị trí.
+
+### 5.9 Dịch Anh ↔ Việt
+
+Phạm vi: **dịch khi bấm** cho từ/câu/đoạn đang chọn; có nút mở rộng “Dịch cả đoạn” lấy đoạn văn chứa vùng chọn. Không tự dịch cả cuốn, không sửa chữ trong trang EPUB (tránh hỏng bố cục, vị trí đọc, đánh dấu). Bản dịch hiện trong bảng riêng ở đáy màn hình, cạnh đoạn gốc.
+
+Ngôn ngữ: nguồn tự nhận biết; đích chỉ có Tiếng Việt và English. Mặc định đích là ngôn ngữ khác với ngôn ngữ sách (nếu xác định được), nếu không thì Tiếng Việt. Nhớ lựa chọn gần nhất.
+
+#### Cổng đồng ý
+
+- `translationConsent` mặc định `false`. Trước lần gửi chữ đầu tiên, hiện thông báo nêu rõ tên (các) dịch vụ nhận chữ và hỏi đồng ý; chỉ gửi sau khi người dùng đồng ý. Có thể tắt lại trong cài đặt; có nút xóa cache dịch.
+- Nếu người dùng không đồng ý gửi ra ngoài: không gọi API dịch; thay bằng nút Sao chép / Chia sẻ đoạn chữ để tự mở app Dịch bên ngoài.
+- Người dùng hiện **chưa xác nhận** đồng ý hay không. Không được tự suy diễn là đồng ý.
+
+#### Nguồn dịch
+
+- Bọc sau một lớp `TranslationProvider` để đổi nhà cung cấp không phải làm lại giao diện.
+- Bước 3 thử thực tế trên app đã cài ở iPhone với hai ứng viên miễn phí, không cần khóa: endpoint Google Translate công khai không chính thức và MyMemory. Chọn nguồn chính/nguồn dự phòng theo kết quả thật, ghi lại cách họ báo hết hạn mức và giới hạn byte.
+- API miễn phí có thể đổi, chậm hoặc giới hạn bất cứ lúc nào; phải có thông báo lỗi rõ. Chỉ gửi đúng phần chữ người dùng yêu cầu dịch. Nếu có nguồn dự phòng, chỉ dùng khi thông báo đồng ý đã nêu tên cả hai.
+
+#### Chia đoạn dài
+
+- Đơn vị chia là câu; giữ ranh giới đoạn văn. Tách câu bằng `Intl.Segmenter` nếu có, kèm luật dự phòng; không cắt nhầm ở từ viết tắt, số thập phân, dấu ba chấm.
+- Gom các câu liền nhau trong cùng đoạn thành từng phần. **Mỗi lần gửi dưới 500 byte UTF-8 thực tế**, tính cả khoảng trắng và dấu câu. Dùng trần an toàn khoảng 480 byte. Không đo bằng số ký tự (tiếng Việt có dấu tốn 2–3 byte/ký tự).
+- Nếu nhà cung cấp tính giới hạn theo cả phần mã hóa URL, hạ ngưỡng tiếp để yêu cầu thực tế vẫn dưới 500 byte theo cách họ đo.
+- Câu đơn dài quá giới hạn: tách lần lượt theo dấu ngăn mệnh đề (phẩy, chấm phẩy, hai chấm, gạch ngang) → khoảng trắng → cuối cùng theo cụm ký tự (grapheme) để không làm vỡ chữ tiếng Việt/emoji. Ghi chú nhẹ trong bảng dịch rằng câu đã được chia nhỏ.
+- Chỉ gửi phần chữ của mảnh, không gửi kèm ngữ cảnh làm vượt giới hạn.
+
+#### Gửi, cache, hiển thị
+
+- Gửi tuần tự từng mảnh, không bắn hàng loạt. Có thể chèn khoảng nghỉ ngắn giữa các yêu cầu.
+- Trước khi gửi, tra cache theo khóa (nhà cung cấp + ngôn ngữ đích + băm phần chữ đã chuẩn hóa khoảng trắng). Có cache thì không gọi mạng.
+- Mảnh dịch xong lưu cache ngay vào IndexedDB; hiển thị tiến độ “Đang dịch 3/8 phần”; có nút Hủy (dừng giữa các yêu cầu).
+- Ghép bản dịch đúng thứ tự, giữ xuống đoạn. Lỗi giữa chừng: vẫn hiện phần đã xong, đánh dấu rõ phần còn thiếu, cho thử lại chỉ phần còn thiếu.
+- Offline: xem được các mảnh đã cache; mảnh chưa cache báo cần mạng.
+
+#### Phân loại lỗi và hạn mức
+
+- Phân biệt tối thiểu: hết hạn mức, tạm thời quá tải/giới hạn tần suất, mất mạng, phản hồi không hợp lệ, lỗi nhà cung cấp.
+- Hết hạn mức: dừng ngay các yêu cầu tiếp theo, không thử lại liên tục; ghi nhớ thời điểm tạm ngưng theo nhà cung cấp; báo rõ bằng tiếng Việt tên dịch vụ, hạn mức/thời gian đặt lại nếu dịch vụ cung cấp; giữ nguyên phần đã dịch; cho thử lại phần còn thiếu sau. Không tự bịa con số hạn mức.
+- Giới hạn tần suất tạm thời: báo thử lại sau ít phút, có thể thử lại thủ công; không thử lại vô hạn.
+
+### 5.10 PWA, offline, cập nhật
+
+- Bước 1 đã có manifest, icon, thẻ iOS để cài ra màn hình chính. Bước 11 mới bật service worker.
+- Dùng vite-plugin-pwa (Workbox) precache toàn bộ vỏ app, JS/CSS có hash, epub.js, JSZip, icon, manifest. Cấu hình base đúng đường dẫn repo GitHub Pages; `start_url`/`scope` tương ứng.
+- Cập nhật kiểu hỏi trước: khi có bản mới hiện thông báo; chỉ tải lại khi người dùng đồng ý, không tự tải lại giữa lúc đang đọc. Trước khi tải lại phải lưu vị trí/đánh dấu đang có.
+- Không cache sách, API dịch hay blob sách trong Cache Storage.
+- Lần mở đầu tiên sau khi cài vẫn cần mạng để tải vỏ app.
+- Kiểm tra offline: mở online một lần → bật máy bay → vuốt tắt app → mở lại từ icon → vào thư viện, mở sách, lật trang, highlight, ghi chú, giữ vị trí, xem bản dịch đã cache. Dịch mảnh mới báo cần mạng.
+
+### 5.11 Triển khai GitHub Pages
+
+- Repo công khai. Không đưa sách cá nhân, ghi chú, bản dịch, khóa API lên repo.
+- GitHub Actions: cài dependency từ khóa, build bằng Node LTS, upload artifact, deploy Pages. Cấu hình Pages dùng nguồn GitHub Actions.
+- Cấu hình `base` của Vite theo tên repo (dạng `/<tên-repo>/`; nếu là repo `<tài-khoản>.github.io` thì là `/`). Có thể lấy tên repo từ biến môi trường của Actions. Mọi liên kết trong manifest/icon dùng đường dẫn tương đối hoặc đúng base.
+- Mỗi lần đẩy lên `main`: Action build và phát hành. Trên máy yếu, không bắt buộc build local để phát hành.
+
+---
+
+## 6. Lộ trình 12 bước
+
+Mỗi bước phải để lại bản chạy được; không làm gộp nhiều bước lớn. Sau mỗi bước: commit rõ ràng.
+
+### Bước 1 — Khung Vue + Vite, GitHub Pages, cài ra màn hình chính (ĐÃ XONG)
+
+Kết quả: dự án dùng Vue 3.5 + Vite 8, JavaScript, tên tạm “Tủ Sách”; giao diện Thư viện tạm trong `src/views/LibraryView.vue`; icon trong `public/icons/`; manifest tại `public/manifest.webmanifest`; workflow tại `.github/workflows/deploy.yml`. Đã build thành công trên PC; chưa có service worker/offline. Việc kiểm tra trên iPhone thật do người dùng thực hiện theo hướng dẫn.
+
+Làm:
+
+- Khởi tạo dự án Vue 3 + Vite + JavaScript (không TypeScript), cấu trúc thư mục cơ bản. Chưa cần Pinia/Dexie/epub.js/service worker.
+- Màn hình Thư viện tạm với tiêu đề, trạng thái trống, nút “Thêm sách” chưa hoạt động (hoặc báo sẽ làm ở bước sau).
+- Manifest, icon (180, 192, 512, 512 maskable), thẻ meta iOS, `theme-color`, `viewport-fit=cover`, CSS chừa vùng an toàn. Tên hiển thị tạm thống nhất (ví dụ “Tủ Sách”); đổi tên/icon sau có thể phải xóa icon và cài lại trên iPhone.
+- Cấu hình base theo tên repo. Thiết lập GitHub Actions build + deploy GitHub Pages.
+- `.gitignore` cho `node_modules`, `dist`; commit `package-lock.json`.
+- Chưa có offline; app cài ra màn hình chính nhưng cần mạng để tải.
+
+Đạt khi:
+
+- Action trên GitHub xanh; URL GitHub Pages mở được trên PC.
+- Trên iPhone, mở URL bằng Safari → Chia sẻ → Thêm vào màn hình chính → mở từ icon thấy giao diện toàn màn hình, tên và icon đúng.
+
+### Bước 2 — epub.js, chọn chữ trong iframe, chặn script
+
+Làm:
+
+- Đưa epub.js + JSZip + giấy phép vào `public/vendor/epubjs/`.
+- Màn hình đọc tạm: chọn EPUB mẫu từ Files, hiển thị toàn màn hình, nút lật trang, ô tạm hiện đoạn chữ + CFI đang chọn. Chưa lưu sách.
+- Kiểm tra chọn chữ trong iframe trên Safari iPhone theo mục 5.4.
+- Áp dụng chặn script theo mục 5.5; làm EPUB thử có script lành tính.
+
+Đạt khi:
+
+- Sách hiển thị, lật trang ổn định trên app đã cài ở iPhone.
+- Chọn được một từ, một câu, một đoạn; ô tạm hiện đúng đoạn chữ + CFI; chọn xuyên trang bị xử lý an toàn.
+- EPUB thử có script không chạy dấu hiệu nào; iframe không có quyền chạy script.
+- Nếu chọn chữ không ổn định: dừng, sửa hướng trước khi làm tiếp.
+
+### Bước 3 — Cổng đồng ý và thử nguồn dịch
+
+Điều kiện: chỉ làm khi người dùng đã trả lời rõ **đồng ý** gửi chữ tới dịch vụ bên ngoài. Nếu **không đồng ý**, thay Bước 3 và Bước 10 bằng nút Sao chép/Chia sẻ đoạn chữ, không gọi API.
+
+Làm:
+
+- Ô “Dịch thử” tạm: nhập/dán đoạn, chọn đích Việt/Anh, gọi từng ứng viên (Google Translate công khai không chính thức, MyMemory).
+- Thử một câu ngắn, một đoạn dài; xem giới hạn byte, phản hồi khi hết hạn mức, thời gian phản hồi, CORS trên app đã cài ở iPhone.
+- Chọn nguồn chính, nguồn dự phòng; ghi lại kết quả vào tài liệu dự án.
+
+Đạt khi: gọi được từ app đã cài trên iPhone theo cả hai chiều; biết rõ cách nhận biết hết hạn mức; chốt nguồn. Nếu cả hai không chạy, dừng lại chọn hướng khác trước khi làm giao diện dịch.
+
+### Bước 4 — Thư viện Dexie, thêm sách từ Files, dấu vân tay
+
+Làm:
+
+- Cài Dexie; tạo DB và các bảng theo mục 4.1.
+- Nhập sách từ Files, kiểm tra, metadata, tính SHA-256, chống trùng, lưu Blob, danh sách, xóa có xác nhận, xử lý lỗi file hỏng/hết chỗ.
+- Xin giữ dữ liệu lâu dài nếu hỗ trợ.
+
+Đạt khi:
+
+- Thêm nhiều sách mới bất cứ lúc nào; vuốt tắt app rồi mở lại vẫn còn đủ.
+- Thêm lại cùng file báo sách đã tồn tại; xóa đúng; hủy chọn file không gây lỗi.
+- File hỏng/không phải EPUB báo lỗi tiếng Việt và không lưu.
+
+### Bước 5 — Mở sách đã lưu và nhớ trang
+
+Làm:
+
+- Nối Thư viện → màn hình đọc sách thật; tải Blob từ Dexie, dọn bộ nhớ khi đóng.
+- Lưu/khôi phục CFI theo mục 5.2; trạng thái tải/lỗi.
+
+Đạt khi:
+
+- Khởi động lại app, mở sách từ thư viện vẫn đọc được.
+- Đọc đến giữa sách, vuốt tắt app, mở lại quay đúng đoạn.
+- Hai sách nhớ vị trí riêng; lật vài trang rồi tắt ngay không mất vị trí.
+
+### Bước 6 — Cỡ chữ và chế độ tối
+
+Làm: thanh công cụ theo mục 5.3; lưu cài đặt; theme vào tận nội dung sách.
+
+Đạt khi: tắt/mở app vẫn giữ cỡ chữ, sáng/tối; chương mới cũng đúng màu; đổi cỡ chữ không nhảy quá xa khỏi đoạn đang đọc.
+
+### Bước 7 — Highlight câu, đoạn
+
+Làm: thanh chọn chữ thật; chọn màu; lưu Dexie; vẽ/xóa overlay; chạm highlight mở bảng đổi màu/xóa (các nút ghi chú/dịch thêm ở bước sau); vẽ lại khi lật trang/đổi cỡ chữ/mở lại; xử lý CFI lỗi.
+
+Đạt khi: highlight nhiều màu ở nhiều trang; lật đi lật lại không mất, không trùng; đổi cỡ chữ, tắt/mở app vẫn đúng chỗ; chạm đúng highlight mở đúng thao tác; đọc rõ ở cả nền tối; chọn xuyên trang bị từ chối an toàn.
+
+### Bước 8 — Ghi chú cho từ, câu, đoạn
+
+Làm: bảng nhập ghi chú; gạch chân/dấu; bảng “Đánh dấu & ghi chú”; sửa/xóa; nhảy tới vị trí; sửa/xóa không để lại overlay mồ côi.
+
+Đạt khi: ghi chú cho một từ, một câu, một đoạn; sửa/xóa được; nhảy từ danh sách tới đúng đoạn; tắt/mở app vẫn còn; không vẽ trùng sau khi lật trang; hiển thị đúng ở chế độ tối.
+
+### Bước 9 — Xuất và nhập JSON
+
+Làm: định dạng JSON v1; xuất tất cả hoặc một sách; Web Share/tải file; nhập có kiểm tra, xem trước, ghép theo dấu vân tay + CFI, giao dịch; thông báo sách thiếu/lỗi.
+
+Đạt khi:
+
+- Xuất được file JSON vào Files từ app đã cài.
+- Sửa/xóa vài đánh dấu rồi nhập lại đúng như xem trước; nhập lại cùng file không nhân đôi.
+- Sách thiếu được liệt kê, không gắn sai sách; thêm sách rồi nhập lại thì khớp.
+- Kịch bản cài lại: cài mới → thêm EPUB → nhập JSON → ghi chú/đánh dấu trở lại đúng vị trí.
+- Ghi chú có tiếng Việt, emoji, xuống dòng, dấu ngoặc kép không bị lỗi; JSON hỏng bị từ chối an toàn.
+
+### Bước 10 — Dịch Anh ↔ Việt trong lúc đọc
+
+Điều kiện: đã có kết quả Bước 3 và sự đồng ý của người dùng; nếu không, làm phương án sao chép/chia sẻ thủ công.
+
+Làm:
+
+- Giao diện dịch theo mục 5.9; thông báo đồng ý lần đầu; bật/tắt trong cài đặt; xóa cache dịch.
+- Chia câu dưới 500 byte; gom mảnh; gọi tuần tự; cache từng mảnh; tiến độ; hủy; ghép kết quả; xử lý lỗi và hạn mức.
+- Dịch đoạn đang chọn và nút “Dịch cả đoạn”.
+
+Đạt khi:
+
+- Dịch được từ, câu, đoạn, đoạn dài và câu quá khổ theo cả hai chiều trên iPhone.
+- Mọi yêu cầu gửi đi đều dưới 500 byte; không vỡ chữ tiếng Việt/emoji; ghép đúng thứ tự, giữ xuống đoạn.
+- Dịch lại cùng đoạn không gọi mạng; offline vẫn xem được mảnh đã cache; mảnh mới báo cần mạng.
+- Giả lập hết hạn mức: báo rõ dịch vụ hết hạn mức, dừng gọi tiếp, giữ phần đã dịch, cho thử lại phần còn thiếu; không thử lại vô hạn.
+- Chưa đồng ý thì không có request nào gửi chữ ra ngoài.
+
+### Bước 11 — Offline và cập nhật phiên bản
+
+Làm: tích hợp vite-plugin-pwa theo mục 5.10; thông báo bản mới; kiểm tra không cache sách/API dịch.
+
+Đạt khi:
+
+- Sau lần mở online đầu tiên: bật máy bay, vuốt tắt app, mở lại từ icon vẫn vào Thư viện, mở sách, lật trang, highlight, ghi chú, giữ vị trí, xem bản dịch đã cache.
+- Dịch mảnh mới khi offline báo cần mạng, không làm mất dữ liệu.
+- Đưa lên thay đổi nhỏ: app báo có bản mới; chỉ tải lại khi đồng ý; cập nhật xong dữ liệu còn nguyên.
+
+### Bước 12 — Hoàn thiện và nghiệm thu
+
+Làm: trạng thái trống/đang tải/lỗi tiếng Việt; vùng an toàn; nút đủ lớn; xác nhận xóa; ghi chú dữ liệu chỉ nằm trên máy; thông báo cài đặt; README ngắn; rà soát bảo mật.
+
+Đạt khi: chạy trọn kịch bản từ cài mới → thêm sách → đọc → highlight → ghi chú → xuất/nhập JSON → dịch → tắt app → offline → mở lại vẫn đủ sách, đúng trang, đủ đánh dấu, ghi chú, bản dịch đã cache; EPUB thử có script vẫn không chạy.
+
+---
+
+## 7. Giới hạn và rủi ro đã biết
+
+- **Dữ liệu chỉ nằm trên một máy.** Xóa app, xóa dữ liệu trang web hoặc máy quá đầy có thể làm mất sách, vị trí, ghi chú, đánh dấu. `navigator.storage.persist()` chỉ là nỗ lực tốt nhất, không bảo đảm. Luôn giữ EPUB gốc trong Files/iCloud; xuất JSON định kỳ.
+- **JSON chỉ sao lưu ghi chú/đánh dấu**, không sao lưu EPUB, vị trí đang đọc hay bản dịch. Muốn khôi phục phải thêm lại đúng EPUB (cùng dấu vân tay).
+- **Nhập JSON là nhập bổ sung/cập nhật**, không xóa bớt đánh dấu đang có; xóa một đánh dấu rồi nhập lại bản sao lưu cũ có thể làm đánh dấu đó xuất hiện lại.
+- **Highlight xuyên trang chưa hỗ trợ ở v1.**
+- **Dịch phụ thuộc dịch vụ miễn phí bên ngoài.** Có thể chậm, giới hạn tần suất, hết hạn mức hoặc ngừng hoạt động; chất lượng dịch máy có giới hạn, nhất là câu bị chia nhỏ. Chỉ gửi chữ khi người dùng đồng ý và bấm dịch.
+- **Chặn script chưa chặn tài nguyên từ xa** (ảnh, font, CSS trỏ ra ngoài) trong sách; có thể làm bước tăng cường riêng sau v1.
+- **EPUB có DRM không đọc được.** Sách nhiều ảnh, truyện tranh, EPUB bố cục cố định có thể chậm hoặc tốn bộ nhớ trên iPhone yếu.
+- **Repo GitHub Pages miễn phí thường phải công khai.** Code công khai nhưng sách/ghi chú/bản dịch chỉ ở máy người dùng.
+- **Tên/icon đổi sau khi đã cài trên iPhone** có thể cần xóa icon cũ và “Thêm vào màn hình chính” lại.
+
+---
+
+## 8. Quy ước thực thi (cơ sở để tạo/cập nhật AGENTS.md)
+
+- Chỉ làm đúng bước người dùng yêu cầu; không tự làm sang bước sau. Mỗi bước phải chạy thử được và có tiêu chí nghiệm thu rõ ràng.
+- Không viết code khi người dùng còn yêu cầu lập kế hoạch; khi được phép thực thi thì làm theo PLAN.md.
+- Không dùng CDN; thư viện epub.js + JSZip nằm trong dự án. Không đưa sách cá nhân, ghi chú, bản dịch, khóa API vào repo.
+- Không thêm framework/thư viện lớn ngoài stack đã chốt nếu chưa hỏi; ưu tiên giải pháp nhẹ cho máy yếu.
+- Không bật `allowScriptedContent`; luôn giữ sandbox không có `allow-scripts` và dọn nội dung chương theo mục 5.5.
+- Không tự gửi chữ ra dịch vụ ngoài khi chưa có sự đồng ý rõ ràng của người dùng; `translationConsent` mặc định tắt.
+- Mọi thao tác với sách/vị trí/ghi chú phải giữ dữ liệu an toàn: khôi phục vị trí trước khi bật ghi vị trí mới; nhập JSON theo giao dịch; không tự xóa dữ liệu người dùng.
+- Khi báo cáo hoàn thành một bước: nêu file đã tạo/sửa, cách chạy thử trên PC, cách kiểm tra trên iPhone và những điểm còn hạn chế. Không tuyên bố đã kiểm tra iPhone thật nếu chưa có người dùng kiểm tra.
+- Viết tài liệu, thông báo lỗi và hướng dẫn bằng tiếng Việt, ngắn gọn, dễ hiểu cho người mới học.
