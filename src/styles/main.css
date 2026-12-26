@@ -647,6 +647,35 @@ h2 {
   box-shadow: 0 14px 34px -28px rgba(21, 56, 43, 0.5);
 }
 
+/* Nút mở sách đã lưu (Bước 5): bấm vào tên sách để đọc. */
+.book-open {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  background: none;
+  border: 0;
+  border-radius: 12px;
+}
+
+.book-open:active {
+  opacity: 0.72;
+}
+
+.book-open:focus-visible {
+  outline: 3px solid var(--amber);
+  outline-offset: 2px;
+}
+
 .book-icon {
   display: grid;
   flex: 0 0 auto;

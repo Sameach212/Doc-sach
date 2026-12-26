@@ -1,9 +1,17 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { createReaderEngine } from '../services/readerEngine.js'
+import {
+  getBookForReading,
+  loadProgress,
+  markBookOpened,
+  saveProgress,
+} from '../services/library.js'
 
 const props = defineProps({
-  file: {
+  // Sách đang mở: { kind: 'trial', file, fileName } hoặc
+  // { kind: 'saved', id, title, author, fileName } (Blob nằm trong Dexie).
+  book: {
     type: Object,
     required: true,
   },
@@ -29,15 +37,33 @@ const selected = ref(null)
 const actionNotice = ref('')
 const stageNotice = ref('')
 
+const SAVE_DEBOUNCE_MS = 300
+
 // Đối tượng của epub.js phải nằm ngoài hệ thống phản ứng của Vue.
 let engine = null
 let sessionToken = 0
 let stageNoticeTimer = null
 let unmounted = false
 
-const fallbackTitle = computed(() => props.file?.name?.replace(/\.epub$/i, '') || 'Sách EPUB')
-const displayTitle = computed(() => bookInfo.value.title || fallbackTitle.value)
-const displayAuthor = computed(() => bookInfo.value.author)
+// Lưu vị trí đọc cho sách đã lưu (Bước 5).
+let progressReady = false
+let pendingCfi = ''
+let saveTimer = null
+
+const isSavedBook = computed(() => props.book?.kind === 'saved')
+const fallbackTitle = computed(() => {
+  const name = props.book?.fileName || props.book?.file?.name || ''
+  return name.replace(/\.epub$/i, '') || 'Sách EPUB'
+})
+const displayTitle = computed(
+  () => bookInfo.value.title || props.book?.title || fallbackTitle.value,
+)
+const displaySubtitle = computed(() => {
+  if (bookInfo.value.author) return bookInfo.value.author
+  if (isSavedBook.value) return props.book?.author || 'Không rõ tác giả'
+  return 'Đọc thử — chưa lưu sách'
+})
+const badgeText = computed(() => (isSavedBook.value ? 'Đã lưu' : 'Đọc thử'))
 const isReady = computed(() => !isLoading.value && !errorMessage.value)
 
 const pageLabel = computed(() => {
@@ -83,6 +109,42 @@ function clearSelectionState() {
   actionNotice.value = ''
 }
 
+function resetProgressTracking() {
+  progressReady = false
+  window.clearTimeout(saveTimer)
+  saveTimer = null
+  pendingCfi = ''
+}
+
+// Ghi ngay vị trí đang chờ (khi vào nền, đóng app hoặc rời màn hình đọc).
+function flushProgress() {
+  window.clearTimeout(saveTimer)
+  saveTimer = null
+  const cfi = pendingCfi
+  pendingCfi = ''
+  if (!isSavedBook.value || !progressReady || !cfi || !props.book?.id) return
+  saveProgress(props.book.id, cfi).catch((error) => {
+    console.warn('Không lưu được vị trí đọc:', error)
+  })
+}
+
+function queueProgressSave(cfi) {
+  // Chỉ ghi sau khi đã khôi phục vị trí cũ, để không ghi đè về trang đầu.
+  if (!isSavedBook.value || !progressReady || !props.book?.id) return
+  if (typeof cfi !== 'string' || !cfi) return
+  pendingCfi = cfi
+  window.clearTimeout(saveTimer)
+  saveTimer = window.setTimeout(flushProgress, SAVE_DEBOUNCE_MS)
+}
+
+function handleVisibilityChange() {
+  if (document.visibilityState === 'hidden') flushProgress()
+}
+
+function handlePageHide() {
+  flushProgress()
+}
+
 function handleSelection(snapshot) {
   selected.value = snapshot
   actionNotice.value = ''
@@ -97,6 +159,7 @@ function handleCrossPageSelection() {
 
 function handleRelocated(nextLocation) {
   location.value = nextLocation
+  queueProgressSave(nextLocation?.cfi || '')
   // Đổi trang hoặc đổi chương (kể cả khi xoay màn hình làm bố cục đổi) thì bản chụp cũ không còn đúng.
   if (selected.value) clearSelectionState()
 }
@@ -126,6 +189,8 @@ function resetReaderState() {
 
 async function startReader() {
   const token = ++sessionToken
+  flushProgress()
+  resetProgressTracking()
   destroyEngine()
   resetReaderState()
   isLoading.value = true
@@ -150,18 +215,48 @@ async function startReader() {
   engine = currentEngine
 
   try {
-    const arrayBuffer = await props.file.arrayBuffer()
-    if (token !== sessionToken) return
+    let arrayBuffer
+    let startCfi = ''
 
-    const info = await currentEngine.open(arrayBuffer)
+    if (isSavedBook.value) {
+      const record = await getBookForReading(props.book.id)
+      if (token !== sessionToken) return
+      if (!record) {
+        errorMessage.value =
+          'Không tìm thấy sách này trong thư viện. Hãy quay lại thư viện và thêm lại sách.'
+        isLoading.value = false
+        return
+      }
+      arrayBuffer = await record.blob.arrayBuffer()
+      if (token !== sessionToken) return
+
+      const saved = await loadProgress(props.book.id)
+      if (token !== sessionToken) return
+      startCfi = saved?.cfi || ''
+    } else {
+      arrayBuffer = await props.book.file.arrayBuffer()
+      if (token !== sessionToken) return
+    }
+
+    const info = await currentEngine.open(arrayBuffer, { startCfi })
     if (token !== sessionToken) return
 
     bookInfo.value = {
-      title: info.title || '',
+      title: info.title || props.book?.title || '',
       author: info.author || '',
       language: info.language || '',
       sectionCount: info.sectionCount || 0,
     }
+
+    if (isSavedBook.value) {
+      // Đã khôi phục vị trí xong; từ giờ mới cho phép ghi vị trí mới.
+      progressReady = true
+      queueProgressSave(location.value.cfi)
+      markBookOpened(props.book.id).catch((error) => {
+        console.warn('Không cập nhật được lần đọc gần nhất:', error)
+      })
+    }
+
     isLoading.value = false
   } catch (error) {
     if (token !== sessionToken || error?.code === 'EPUB_ABORTED') return
@@ -214,14 +309,21 @@ function handlePlaceholderAction(kind) {
 }
 
 function goBack() {
+  flushProgress()
   emit('close')
 }
 
 onMounted(() => {
+  document.addEventListener('visibilitychange', handleVisibilityChange)
+  window.addEventListener('pagehide', handlePageHide)
   startReader()
 })
 
 onBeforeUnmount(() => {
+  flushProgress()
+  resetProgressTracking()
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
+  window.removeEventListener('pagehide', handlePageHide)
   unmounted = true
   sessionToken += 1
   window.clearTimeout(stageNoticeTimer)
@@ -249,10 +351,10 @@ onBeforeUnmount(() => {
 
       <div class="reader-heading">
         <p class="reader-title">{{ displayTitle }}</p>
-        <p class="reader-author">{{ displayAuthor || 'Đọc thử — chưa lưu sách' }}</p>
+        <p class="reader-author">{{ displaySubtitle }}</p>
       </div>
 
-      <span class="reader-badge">Đọc thử</span>
+      <span class="reader-badge">{{ badgeText }}</span>
     </header>
 
     <main class="reader-stage">
@@ -261,7 +363,7 @@ onBeforeUnmount(() => {
       <div v-if="isLoading" class="reader-overlay" role="status" aria-live="polite">
         <span class="reader-spinner" aria-hidden="true"></span>
         <p class="reader-overlay-title">Đang mở sách…</p>
-        <p class="reader-overlay-text">{{ fallbackTitle }}</p>
+        <p class="reader-overlay-text">{{ displayTitle }}</p>
       </div>
 
       <div v-else-if="errorMessage" class="reader-overlay reader-overlay-error" role="alert">

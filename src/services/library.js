@@ -1,6 +1,6 @@
-// Thư viện sách (Bước 4): nhập EPUB từ Files, kiểm tra bằng epub.js, tính dấu vân tay
-// SHA-256, chống trùng, lưu Blob + metadata vào Dexie, liệt kê và xóa.
-// Chưa mở sách để đọc (việc đó ở Bước 5).
+// Thư viện sách: nhập EPUB từ Files, kiểm tra bằng epub.js, tính dấu vân tay
+// SHA-256, chống trùng, lưu Blob + metadata vào Dexie, liệt kê và xóa (Bước 4).
+// Mở sách đã lưu và lưu/khôi phục vị trí đọc (Bước 5).
 
 import { db } from '../db/db.js'
 import { sha256Hex } from '../utils/sha256.js'
@@ -217,6 +217,55 @@ export async function deleteBook(bookId) {
     await db.progress.delete(bookId)
     await db.annotations.where('bookId').equals(bookId).delete()
   })
+}
+
+/**
+ * Lấy bản ghi sách đã lưu kèm Blob để mở đọc.
+ * Trả `null` nếu sách không còn trong thư viện.
+ */
+export async function getBookForReading(bookId) {
+  if (!bookId) return null
+  const record = await db.books.get(bookId)
+  if (!record) return null
+  const blob = record.blob
+  if (!blob || typeof blob.arrayBuffer !== 'function') return null
+  return {
+    id: record.id,
+    title: record.title || '',
+    author: record.author || '',
+    fileName: record.fileName || '',
+    size: record.size || blob.size || 0,
+    blob,
+  }
+}
+
+/** Cập nhật thời điểm đọc gần nhất để thư viện sắp xếp đúng. */
+export async function markBookOpened(bookId) {
+  if (!bookId) return
+  await db.books.update(bookId, { lastOpenedAt: Date.now() })
+}
+
+/**
+ * Đọc vị trí đọc đã lưu của một sách.
+ * Trả `null` nếu chưa có hoặc dữ liệu hỏng (khi đó sách mở từ đầu).
+ */
+export async function loadProgress(bookId) {
+  if (!bookId) return null
+  try {
+    const record = await db.progress.get(bookId)
+    if (!record || typeof record.cfi !== 'string' || !record.cfi) return null
+    return { cfi: record.cfi, updatedAt: record.updatedAt || 0 }
+  } catch (error) {
+    console.warn('Không đọc được vị trí đọc đã lưu:', error)
+    return null
+  }
+}
+
+/** Lưu vị trí đọc hiện tại (CFI) của một sách đã lưu. */
+export async function saveProgress(bookId, cfi) {
+  if (!bookId || typeof cfi !== 'string' || !cfi) return false
+  await db.progress.put({ bookId, cfi, updatedAt: Date.now() })
+  return true
 }
 
 /** Xin trình duyệt giữ dữ liệu lâu dài nếu hỗ trợ (Safari iOS có thể bỏ qua). */

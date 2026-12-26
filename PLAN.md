@@ -2,7 +2,7 @@
 
 - **Phiên bản kế hoạch:** v3 (đã bổ sung dịch theo câu dưới 500 byte, xuất/nhập JSON, kiểm tra chọn chữ iframe và chặn script).
 - **Cập nhật:** 26/12/2026.
-- **Trạng thái:** Đã hoàn thành Bước 1 (khung Vue 3 + Vite, giao diện Thư viện tạm, manifest + icon + thẻ iOS, GitHub Actions deploy GitHub Pages); người dùng đã xác nhận Action xanh và app cài trên iPhone chạy được. Đã hoàn thành Bước 2: người dùng xác nhận chọn chữ trên iPhone thật đã chạy và tệp thử script không chạy script. Safari iPhone không chạy event listener trong iframe sandbox thiếu `allow-scripts`, nên trang cha kiểm tra vùng chọn định kỳ (`iframe.contentWindow.getSelection()`, 300ms khi màn hình đọc đang mở); sandbox và phần chặn script giữ nguyên, dòng chẩn đoán tạm đã bỏ. Đã làm Bước 3 trên PC: ô “Dịch thử” với Google (không chính thức) và MyMemory, chia câu dưới 500 byte, hiện nguồn/thời gian/lỗi; đã đẩy lên `main` (commit d092718), **chờ người dùng báo kết quả trên iPhone thật** để chốt nguồn dịch. Đã làm Bước 4 trên PC: Dexie (`tu-sach` với 4 bảng), thêm sách EPUB từ Files, kiểm tra bằng epub.js, SHA-256 chống trùng, lưu Blob, danh sách, xóa có xác nhận, xin giữ dữ liệu lâu dài; **chờ người dùng thử trên iPhone thật**.
+- **Trạng thái:** Đã hoàn thành Bước 1 (khung Vue 3 + Vite, giao diện Thư viện tạm, manifest + icon + thẻ iOS, GitHub Actions deploy GitHub Pages); người dùng đã xác nhận Action xanh và app cài trên iPhone chạy được. Đã hoàn thành Bước 2: người dùng xác nhận chọn chữ trên iPhone thật đã chạy và tệp thử script không chạy script. Safari iPhone không chạy event listener trong iframe sandbox thiếu `allow-scripts`, nên trang cha kiểm tra vùng chọn định kỳ (`iframe.contentWindow.getSelection()`, 300ms khi màn hình đọc đang mở); sandbox và phần chặn script giữ nguyên, dòng chẩn đoán tạm đã bỏ. Đã làm Bước 3 trên PC: ô “Dịch thử” với Google (không chính thức) và MyMemory, chia câu dưới 500 byte, hiện nguồn/thời gian/lỗi; đã đẩy lên `main` (commit d092718), **chờ người dùng báo kết quả trên iPhone thật** để chốt nguồn dịch. Đã hoàn thành Bước 4: người dùng xác nhận trên iPhone thật đạt hết (thêm nhiều sách từ Files, thêm lại báo trùng, tắt hẳn app mở lại vẫn còn, xóa đúng); Dexie (`tu-sach` với 4 bảng), kiểm tra bằng epub.js, SHA-256 chống trùng, lưu Blob, danh sách, xóa có xác nhận, xin giữ dữ liệu lâu dài. Đã làm Bước 5 trên PC: mở sách đã lưu từ Thư viện (tải Blob từ Dexie), lưu/khôi phục vị trí đọc (CFI) trong bảng `progress`, lưu khi lật trang và khi vào nền/đóng app; **chờ người dùng thử trên iPhone thật**.
 - **Đồng ý gửi chữ ra ngoài:** Người dùng đã xác nhận **đồng ý** (26/12/2026) gửi phần chữ cần dịch tới dịch vụ bên ngoài: Google Translate công khai không chính thức và MyMemory. Cổng bắt buộc trước Bước 3 đã mở. Trong Bước 2 chưa có chức năng dịch và không gửi chữ ra ngoài.
 
 ---
@@ -357,7 +357,7 @@ Làm:
 
 Đã đạt trên PC: chia phần dưới 500 byte, gọi cả hai nguồn theo cả hai chiều, phân loại lỗi và hiện nguồn/thời gian/lỗi. Còn chờ trên iPhone thật: bấm “Thử Google” và “Thử MyMemory” trong app đã cài (một câu ngắn và một đoạn dài) để xem CORS, thời gian phản hồi và thông báo khi hết hạn mức; sau đó chốt nguồn chính/dự phòng.
 
-### Bước 4 — Thư viện Dexie, thêm sách từ Files, dấu vân tay (ĐÃ LÀM TRÊN PC — CHỜ THỬ IPHONE)
+### Bước 4 — Thư viện Dexie, thêm sách từ Files, dấu vân tay (ĐÃ XONG — người dùng đã xác nhận trên iPhone)
 
 Kết quả đã làm (26/12/2026):
 
@@ -379,7 +379,20 @@ Làm:
 
 Đã đạt trên PC: cài Dexie, tạo đủ 4 bảng, thêm sách, chống trùng, lỗi tệp hỏng/rỗng/không phải EPUB, hủy chọn, danh sách, xóa có xác nhận; giữ dữ liệu sau khi tải lại trang. Còn chờ trên iPhone thật: chọn tệp từ Files (bộ chọn có làm mờ `.epub` không), thêm nhiều sách, vuốt tắt app rồi mở lại, xóa sách, thêm lại cùng tệp.
 
-### Bước 5 — Mở sách đã lưu và nhớ trang
+Đã đạt trên iPhone thật (người dùng xác nhận 26/12/2026): thêm nhiều sách từ Files, thêm lại cùng tệp báo đã có trong thư viện, vuốt tắt app rồi mở lại sách vẫn còn đủ, xóa sách đúng.
+
+### Bước 5 — Mở sách đã lưu và nhớ trang (ĐÃ LÀM TRÊN PC — CHỜ NGƯỜI DÙNG THỬ TRÊN IPHONE)
+
+Kết quả đã làm (26/12/2026):
+
+- `src/App.vue`: chỉ giữ một sách đang mở (`{ kind: 'saved', id, title, author, fileName }` hoặc `{ kind: 'trial', file, fileName }`); Thư viện phát `open-saved-book` khi bấm tên sách đã lưu, `open-trial-book` cho “Đọc thử không lưu”.
+- `src/services/library.js`: thêm `getBookForReading(bookId)` (lấy bản ghi kèm Blob từ Dexie), `markBookOpened(bookId)` (`lastOpenedAt`), `loadProgress(bookId)` và `saveProgress(bookId, cfi)` (bảng `progress`, khóa `bookId`, bản ghi `{ bookId, cfi, updatedAt }`).
+- `src/views/LibraryView.vue`: mỗi sách có nút mở (bấm tên/icon để đọc; nút “Xóa” giữ nguyên), dòng phụ hiện “Đọc gần nhất …” nếu đã đọc, pill “Bước 5”.
+- `src/views/ReaderView.vue`: nhận `book`; sách đã lưu thì tải Blob từ Dexie rồi `.arrayBuffer()` để mở; hiện “Đang mở sách…”, lỗi mở sách (có Thử lại/Quay lại), báo “Không tìm thấy sách này trong thư viện…” nếu sách đã bị xóa; badge “Đã lưu”/“Đọc thử”. Khôi phục vị trí: đọc `progress` trước, truyền `startCfi` vào `open()`; mở xong mới bật ghi vị trí (`progressReady`) nên không ghi đè về trang đầu. Lưu khi `relocate` (gộp 300ms), ghi ngay khi `visibilitychange` (ẩn) hoặc `pagehide`, và khi bấm “Thư viện”/rời màn hình đọc. “Đọc thử không lưu” không ghi `progress`.
+- `src/services/readerEngine.js`: `open(arrayBuffer, { startCfi })`; chuỗi không đúng dạng `epubcfi(...)` thì bỏ qua; CFI hợp lệ nhưng không dùng được thì mở từ đầu. Giữ nguyên `allowScriptedContent: false` và iframe chỉ `allow-same-origin`.
+- Lỗi epub.js 0.3.93 gặp khi thử: `rendition.display(cfi)` lần đầu (view chưa có bố cục) chỉ mở đúng chương, không chuyển tới đúng trang trong chương. Đã sửa: sau lần đầu, chờ 2 khung hình (có dự phòng 150ms) rồi gọi `display(startCfi)` lần hai khi view đã có bố cục, sau đó để `scheduleLocationRefresh()` cập nhật vị trí.
+- `src/styles/main.css`: thêm `.book-open` cho nút mở sách trong danh sách.
+- Đóng sách: `destroy()` hủy rendition/book và dọn khung đọc; engine đọc bằng `ArrayBuffer` nên không có URL tạm phải thu hồi.
 
 Làm:
 
@@ -391,6 +404,10 @@ Làm:
 - Khởi động lại app, mở sách từ thư viện vẫn đọc được.
 - Đọc đến giữa sách, vuốt tắt app, mở lại quay đúng đoạn.
 - Hai sách nhớ vị trí riêng; lật vài trang rồi tắt ngay không mất vị trí.
+
+Đã kiểm tra trên PC (Chrome headless, màn hình 390×844, bản build `npm run preview`, thao tác qua nút và tệp như người dùng): thêm 2 sách (`sach-mau.epub`, `thu-nghiem-script.epub`) rồi bấm vào tên sách → mở đúng sách, badge “Đã lưu”, 1 iframe `sandbox="allow-same-origin"`, tiêu đề/tác giả đúng; lật 3 trang (`Ch. 1/5 • 1/2` → `2/2` → `Ch. 2/5 • 1/3` → `2/3`), CFI trong `progress` đổi theo; ngay sau khi lật trang, `progress` còn CFI cũ (đang gộp 300ms), bắn `pagehide` → ghi ngay CFI mới; giả lập `visibilitychange` lúc ẩn → ghi ngay CFI mới; quay lại Thư viện → sách vừa đọc lên đầu, hiện “Đọc gần nhất 26/12/2026”; mở sách thứ hai, lật trang → có bản ghi `progress` riêng; mở lại sách thứ nhất → đúng `Ch. 3/5 • 1/3`, mở lại sách thứ hai → đúng `Ch. 1/2 • 2/2` (mỗi sách nhớ riêng); đóng hẳn Chrome rồi mở lại cùng hồ sơ → sách còn đủ, sách thứ nhất quay đúng `Ch. 2/5 • 3/3` đã đọc trước khi tắt, sách thứ hai đúng `Ch. 1/2 • 2/2`; CFI đúng dạng nhưng không tồn tại (`epubcfi(/6/9999!/4/9999)`) và chuỗi rác `abc` → mở từ đầu trong ~0,1 giây, không báo lỗi, `progress` được thay bằng CFI trang đầu; “Đọc thử không lưu” vẫn mở được, badge “Đọc thử”, không thêm bản ghi `progress`; không tràn ngang ở 390px; không có lỗi JavaScript (chỉ có cảnh báo chủ đích khi CFI không tồn tại). Chưa thử trên iPhone thật.
+
+Đã đạt trên PC: mở sách đã lưu từ Thư viện, lật trang, lưu/khôi phục đúng trang (cả khi đóng hẳn trình duyệt rồi mở lại), hai sách nhớ riêng, lưu ngay khi `pagehide`/ẩn, CFI hỏng mở từ đầu, “Đọc thử không lưu” không ghi vị trí. Còn chờ trên iPhone thật: mở sách đã lưu, đọc đến giữa sách rồi vuốt tắt app mở lại xem có quay đúng đoạn, lật vài trang rồi tắt ngay, hai sách nhớ vị trí riêng.
 
 ### Bước 6 — Cỡ chữ và chế độ tối
 

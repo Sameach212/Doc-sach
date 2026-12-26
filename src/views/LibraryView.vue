@@ -8,7 +8,7 @@ import {
   requestPersistentStorage,
 } from '../services/library.js'
 
-const emit = defineEmits(['open-book'])
+const emit = defineEmits(['open-trial-book', 'open-saved-book'])
 
 const baseUrl = import.meta.env.BASE_URL
 
@@ -125,7 +125,21 @@ async function handleSavedFileChange(event) {
 function handleTrialFileChange(event) {
   const file = event.target.files?.[0]
   event.target.value = ''
-  if (file) emit('open-book', file)
+  if (file) emit('open-trial-book', file)
+}
+
+function openSavedBook(book) {
+  if (importing.value || deleting.value) return
+  emit('open-saved-book', book)
+}
+
+function bookLine(book) {
+  const author = book.author || 'Không rõ tác giả'
+  const size = formatSize(book.size)
+  const when = book.lastOpenedAt
+    ? `Đọc gần nhất ${formatDate(book.lastOpenedAt)}`
+    : `Thêm ngày ${formatDate(book.addedAt)}`
+  return `${author} • ${size} • ${when}`
 }
 
 function askDelete(book) {
@@ -193,7 +207,7 @@ onBeforeUnmount(() => {
             <h1>Tủ Sách</h1>
           </div>
         </div>
-        <span class="preview-pill">Bước 4</span>
+        <span class="preview-pill">Bước 5</span>
       </div>
     </header>
 
@@ -349,31 +363,35 @@ onBeforeUnmount(() => {
 
         <ul class="book-list">
           <li v-for="book in books" :key="book.id" class="book-item">
-            <span class="book-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" focusable="false">
-                <path
-                  d="M12 6.5C9.8 5 6.8 4.5 4 5v12.5c2.8-.5 5.8 0 8 1.5 2.2-1.5 5.2-2 8-1.5V5c-2.8-.5-5.8 0-8 1.5Z"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.8"
-                  stroke-linejoin="round"
-                />
-                <path
-                  d="M12 6.5V19"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.8"
-                  stroke-linecap="round"
-                />
-              </svg>
-            </span>
-            <div class="book-info">
-              <strong>{{ book.title }}</strong>
-              <small>
-                {{ book.author || 'Không rõ tác giả' }} • {{ formatSize(book.size) }} • Thêm ngày
-                {{ formatDate(book.addedAt) }}
-              </small>
-            </div>
+            <button
+              class="book-open"
+              type="button"
+              :aria-label="`Đọc sách ${book.title}`"
+              @click="openSavedBook(book)"
+            >
+              <span class="book-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" focusable="false">
+                  <path
+                    d="M12 6.5C9.8 5 6.8 4.5 4 5v12.5c2.8-.5 5.8 0 8 1.5 2.2-1.5 5.2-2 8-1.5V5c-2.8-.5-5.8 0-8 1.5Z"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                    stroke-linejoin="round"
+                  />
+                  <path
+                    d="M12 6.5V19"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                    stroke-linecap="round"
+                  />
+                </svg>
+              </span>
+              <span class="book-info">
+                <strong>{{ book.title }}</strong>
+                <small>{{ bookLine(book) }}</small>
+              </span>
+            </button>
             <button
               class="book-delete"
               type="button"
@@ -386,7 +404,8 @@ onBeforeUnmount(() => {
         </ul>
 
         <p class="book-library-note">
-          Mở sách đã lưu để đọc sẽ hoạt động ở Bước 5. Hiện chưa có sách nào được tải lên mạng.
+          Chạm vào một sách để mở đọc. Vị trí đang đọc được lưu ngay trên máy này.
+          Chưa có sách nào được tải lên mạng.
         </p>
       </section>
 

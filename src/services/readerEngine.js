@@ -1,7 +1,8 @@
-// Cầu nối giữa Vue và epub.js cho Bước 2.
+// Cầu nối giữa Vue và epub.js.
 // - Giữ book/rendition ngoài hệ thống phản ứng của Vue.
-// - Không lưu sách, không gọi mạng, không bật allowScriptedContent.
+// - Không gọi mạng, không bật allowScriptedContent.
 // - Mỗi chương: kiểm tra sandbox, dọn DOM trong bộ nhớ, rồi gắn sự kiện chọn chữ.
+// - Bước 5: mở sách tại CFI đã lưu (nếu có) trước khi hiển thị.
 
 import { sanitizeChapterDocument } from '../utils/sanitizeChapter.js'
 import { isRangeInsideVisiblePage, normalizeQuote } from '../utils/selection.js'
@@ -14,6 +15,17 @@ const GESTURE_SETTLE_MS = 80
 // Safari trên iOS có thể không chạy event listener bên trong iframe sandbox
 // thiếu allow-scripts. Trang cha kiểm tra vùng chọn định kỳ để bù lại.
 const SELECTION_POLL_MS = 300
+const CFI_PATTERN = /^epubcfi\(.+\)$/
+
+// Chỉ nhận chuỗi có dạng CFI cơ bản; CFI sai định dạng thì bỏ qua, mở từ đầu sách.
+function isPlausibleCfi(value) {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= 1000 &&
+    CFI_PATTERN.test(value)
+  )
+}
 
 function createReaderError(code, cause) {
   const error = new Error(code)
@@ -531,6 +543,22 @@ export function createReaderEngine({ container, callbacks = {} } = {}) {
     })
   }
 
+  function waitTwoFrames() {
+    return new Promise((resolve) => {
+      let done = false
+      const finish = () => {
+        if (done) return
+        done = true
+        resolve()
+      }
+      if (typeof window.requestAnimationFrame === 'function') {
+        window.requestAnimationFrame(() => window.requestAnimationFrame(finish))
+      }
+      // Dự phòng khi requestAnimationFrame bị hoãn (ví dụ tab đang ẩn).
+      window.setTimeout(finish, 150)
+    })
+  }
+
   function displayWithGuard(targetRendition, target) {
     return new Promise((resolve, reject) => {
       let settled = false
@@ -624,7 +652,7 @@ export function createReaderEngine({ container, callbacks = {} } = {}) {
     }
   }
 
-  async function open(input) {
+  async function open(input, options = {}) {
     if (destroyed) throw createReaderError('EPUB_ABORTED')
     if (opening || ready) throw createReaderError('EPUB_INVALID')
     if (!container || !(input instanceof ArrayBuffer)) throw createReaderError('EPUB_INVALID')
@@ -664,7 +692,33 @@ export function createReaderEngine({ container, callbacks = {} } = {}) {
       createdRendition.on('relocated', handleRelocated)
       observeContainerSize()
 
-      await displayWithGuard(createdRendition)
+      // Khôi phục vị trí đã lưu trước. CFI sai hoặc không còn dùng được thì mở từ đầu.
+      let restored = false
+      const startCfi = typeof options?.startCfi === 'string' ? options.startCfi.trim() : ''
+      if (startCfi && isPlausibleCfi(startCfi)) {
+        try {
+          await displayWithGuard(createdRendition, startCfi)
+          restored = true
+        } catch (error) {
+          if (destroyed) throw error
+          console.warn('Không khôi phục được vị trí đã lưu, mở sách từ đầu:', error)
+        }
+      }
+      if (restored) {
+        // epub.js 0.3.93: lần display(CFI) đầu tiên (khi view chưa có bố cục) chỉ mở
+        // đúng chương. Gọi lại lần hai lúc view đã có để chuyển đúng trang trong chương.
+        await waitTwoFrames()
+        if (!destroyed) {
+          try {
+            await displayWithGuard(createdRendition, startCfi)
+          } catch (error) {
+            if (destroyed) throw error
+            console.warn('Không chuyển được tới đúng trang đã lưu:', error)
+          }
+        }
+      } else {
+        await displayWithGuard(createdRendition)
+      }
       if (destroyed) throw createReaderError('EPUB_ABORTED')
 
       scheduleLocationRefresh()
@@ -675,6 +729,7 @@ export function createReaderEngine({ container, callbacks = {} } = {}) {
         author,
         language,
         sectionCount: createdBook.spine?.length || 0,
+        restored,
       }
     } catch (error) {
       if (error?.code) throw error
