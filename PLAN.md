@@ -2,7 +2,7 @@
 
 - **Phiên bản kế hoạch:** v3 (đã bổ sung dịch theo câu dưới 500 byte, xuất/nhập JSON, kiểm tra chọn chữ iframe và chặn script).
 - **Cập nhật:** 26/12/2026.
-- **Trạng thái:** Đã hoàn thành Bước 1 (khung Vue 3 + Vite, giao diện Thư viện tạm, manifest + icon + thẻ iOS, GitHub Actions deploy GitHub Pages); người dùng đã xác nhận Action xanh và app cài trên iPhone chạy được. Bước 2 đã làm xong phần code và đã kiểm tra trên PC (Chromium), **đang chờ người dùng kiểm tra trên iPhone thật** trước khi chốt và sang Bước 3.
+- **Trạng thái:** Đã hoàn thành Bước 1 (khung Vue 3 + Vite, giao diện Thư viện tạm, manifest + icon + thẻ iOS, GitHub Actions deploy GitHub Pages); người dùng đã xác nhận Action xanh và app cài trên iPhone chạy được. Bước 2 đã kiểm tra trên PC (Chromium); trên iPhone thật Safari không chạy event listener trong iframe sandbox nên chưa hiện thanh chọn chữ. Đang thêm cách trang cha kiểm tra vùng chọn định kỳ (`iframe.contentWindow.getSelection()`), giữ nguyên sandbox và phần chặn script, **chờ người dùng thử lại trên iPhone thật** trước khi chốt và sang Bước 3.
 - **Điểm còn treo:** Người dùng **chưa trả lời rõ** “đồng ý” hay “không đồng ý” gửi phần chữ cần dịch tới dịch vụ bên ngoài. Không chặn Bước 1–2; là cổng bắt buộc trước Bước 3. Trong Bước 2 chưa có chức năng dịch và không gửi chữ ra ngoài.
 
 ---
@@ -178,6 +178,7 @@ Lưu ý còn lại: chặn script chưa chặn ảnh/font/CSS trong sách trỏ 
 - Lưu bản ghi vào `annotations`; vẽ highlight bằng cơ chế annotation của epub.js.
 - Mỗi lần lật sang section mới phải vẽ lại highlight thuộc section đó; tránh vẽ trùng khi render lại. Gỡ đúng overlay khi xóa.
 - Chạm vào highlight: mở bảng thao tác gồm đổi màu, thêm/sửa ghi chú, dịch, xóa.
+- **Lưu ý lỗi Safari iOS (liên quan Bước 2):** Trên iPhone thật, Safari không chạy event listener bên trong iframe sandbox thiếu `allow-scripts` (gặp ở Bước 2 khi chọn chữ). Chạm vào đánh dấu (sự kiện annotation của epub.js) cũng có thể không báo về trang cha. Khi làm Bước 7 phải thử trên iPhone thật; nếu sự kiện không chạy, dùng cách khác (ví dụ nghe chạm từ trang cha hoặc kiểm tra định kỳ) mà **không** thêm `allow-scripts` và không bật `allowScriptedContent`.
 - Highlight phải còn đúng chỗ sau khi: lật đi lật lại, đổi cỡ chữ, đổi sáng/tối, tắt hẳn app rồi mở lại.
 - CFI không còn vẽ được: không tự xóa; giữ bản ghi trong danh sách và báo không hiển thị được.
 

@@ -11,6 +11,9 @@ const OPEN_TIMEOUT_MS = 20000
 const DISPLAY_TIMEOUT_MS = 20000
 const SELECTION_DEBOUNCE_MS = 300
 const GESTURE_SETTLE_MS = 80
+// Safari trên iOS có thể không chạy event listener bên trong iframe sandbox
+// thiếu allow-scripts. Trang cha kiểm tra vùng chọn định kỳ để bù lại.
+const SELECTION_POLL_MS = 300
 
 function createReaderError(code, cause) {
   const error = new Error(code)
@@ -32,9 +35,10 @@ function cleanMetadataValue(value) {
  * @param {(snapshot: object) => void} [options.onSelection] Nhận bản chụp vùng chọn hợp lệ
  * @param {() => void} [options.onCrossPageSelection] Báo vùng chọn vắt qua hai trang
  * @param {(location: object) => void} [options.onRelocated] Báo số trang hiện tại
+ * @param {(probe: object) => void} [options.onSelectionProbe] Báo kết quả dò vùng chọn (tạm, để thử trên iPhone)
  */
 export function createReaderEngine({ container, callbacks = {} } = {}) {
-  const { onSelection, onCrossPageSelection, onRelocated } = callbacks
+  const { onSelection, onCrossPageSelection, onRelocated, onSelectionProbe } = callbacks
 
   /** @type {Map<Document, { frame: HTMLIFrameElement | null, cleanup: () => void }>} */
   const bindings = new Map()
@@ -52,6 +56,9 @@ export function createReaderEngine({ container, callbacks = {} } = {}) {
   let opening = false
   let ready = false
   let destroyed = false
+
+  let pollTimer = null
+  let lastProbeKey = ''
 
   let resizeObserver = null
   let resizeFallbackBound = false
@@ -216,41 +223,54 @@ export function createReaderEngine({ container, callbacks = {} } = {}) {
     let crossPageNotified = false
     let cleaned = false
 
+    // Lấy cửa sổ của iframe từ trang cha. Nếu không truy cập được thì dùng lại win.
+    function getSelectionWindow() {
+      try {
+        if (frame && frame.contentWindow) return frame.contentWindow
+      } catch {
+        // Bỏ qua, thử bằng win bên dưới.
+      }
+      return win
+    }
+
     function readActiveRange() {
       try {
-        const selection = win.getSelection()
-        if (!selection || selection.rangeCount === 0) return null
+        const targetWindow = getSelectionWindow()
+        const selection = targetWindow.getSelection()
+        if (!selection || selection.rangeCount === 0) return { ok: true, current: null }
         const range = selection.getRangeAt(0)
-        if (!range || range.collapsed) return null
-        return { selection, range }
+        if (!range || range.collapsed) return { ok: true, current: null }
+        return { ok: true, current: { selection, range } }
       } catch {
-        return null
+        return { ok: false, current: null }
       }
     }
 
-    function evaluateSelection() {
+    function evaluateSelection(source = 'event') {
       timer = null
-      if (cleaned || destroyed) return
+      if (cleaned || destroyed) return { state: 'none', source }
 
-      const current = readActiveRange()
+      const read = readActiveRange()
+      if (!read.ok) return { state: 'unreadable', source }
+      const current = read.current
       if (!current) {
         // Người dùng đã bỏ chọn (ví dụ vừa chạm ra ngoài iframe). Không báo về Vue:
         // bản chụp trước đó vẫn phải còn để nút thao tác dùng tiếp.
         lastAcceptedKey = ''
         crossPageNotified = false
-        return
+        return { state: 'none', source }
       }
 
       const quote = normalizeQuote(current.selection.toString())
-      if (!quote) return
+      if (!quote) return { state: 'none', source }
 
       let cfiRange = ''
       try {
         cfiRange = contents.cfiFromRange(current.range)
       } catch {
-        return
+        return { state: 'unreadable', source }
       }
-      if (typeof cfiRange !== 'string' || !cfiRange) return
+      if (typeof cfiRange !== 'string' || !cfiRange) return { state: 'unreadable', source }
 
       if (!isRangeInsideVisiblePage(contents, current.range, rendition?.manager)) {
         lastAcceptedKey = ''
@@ -262,38 +282,40 @@ export function createReaderEngine({ container, callbacks = {} } = {}) {
             console.error('Không xử lý được thông báo chọn xuyên trang:', error)
           }
         }
-        return
+        return { state: 'cross-page', quote, source }
       }
 
       crossPageNotified = false
       const key = `${cfiRange}\u0000${quote}`
-      if (key === lastAcceptedKey) return
-      lastAcceptedKey = key
+      if (key !== lastAcceptedKey) {
+        lastAcceptedKey = key
 
-      const snapshot = {
-        quote,
-        cfiRange,
-        spineHref: view?.section?.href || '',
-        sectionIndex: view?.section?.index ?? contents.sectionIndex ?? 0,
-        createdAt: Date.now(),
-      }
+        const snapshot = {
+          quote,
+          cfiRange,
+          spineHref: view?.section?.href || '',
+          sectionIndex: view?.section?.index ?? contents.sectionIndex ?? 0,
+          createdAt: Date.now(),
+        }
 
-      try {
-        onSelection?.(snapshot)
-      } catch (error) {
-        console.error('Không xử lý được vùng chọn:', error)
+        try {
+          onSelection?.(snapshot)
+        } catch (error) {
+          console.error('Không xử lý được vùng chọn:', error)
+        }
       }
+      return { state: 'selected', quote, source }
     }
 
     function scheduleEvaluate(delay) {
       if (cleaned || destroyed) return
       if (timer !== null) clearTimeout(timer)
-      timer = window.setTimeout(evaluateSelection, delay)
+      timer = window.setTimeout(() => evaluateSelection('event'), delay)
     }
 
     function handleSelectionChange() {
       if (cleaned || destroyed) return
-      if (!readActiveRange()) {
+      if (!readActiveRange().current) {
         if (timer !== null) {
           clearTimeout(timer)
           timer = null
@@ -311,6 +333,16 @@ export function createReaderEngine({ container, callbacks = {} } = {}) {
 
     function handleKeyUp() {
       scheduleEvaluate(SELECTION_DEBOUNCE_MS)
+    }
+
+    // Được trang cha gọi định kỳ; đọc vùng chọn qua iframe.contentWindow.
+    function pollSelection() {
+      if (cleaned || destroyed) return { state: 'none', source: 'poll' }
+      if (timer !== null) {
+        clearTimeout(timer)
+        timer = null
+      }
+      return evaluateSelection('poll')
     }
 
     function cleanup() {
@@ -353,7 +385,56 @@ export function createReaderEngine({ container, callbacks = {} } = {}) {
       // Bỏ qua.
     }
 
-    bindings.set(doc, { frame, cleanup })
+    bindings.set(doc, { frame, cleanup, pollSelection })
+  }
+
+  function stopSelectionPolling() {
+    if (pollTimer !== null) {
+      window.clearInterval(pollTimer)
+      pollTimer = null
+    }
+    lastProbeKey = ''
+  }
+
+  function pollSelections() {
+    if (destroyed || !ready) return
+    pruneDetachedBindings()
+
+    let probe = { state: 'none', quote: '', source: 'poll' }
+    for (const entry of Array.from(bindings.values())) {
+      let result = null
+      try {
+        result = entry.pollSelection?.()
+      } catch {
+        result = { state: 'unreadable', quote: '', source: 'poll' }
+      }
+      if (!result) continue
+      if (result.state === 'selected' || result.state === 'cross-page') {
+        probe = result
+        break
+      }
+      if (result.state === 'unreadable') probe = result
+    }
+
+    const key = `${probe.state}\u0000${probe.quote || ''}`
+    if (key === lastProbeKey) return
+    lastProbeKey = key
+    try {
+      onSelectionProbe?.({
+        state: probe.state,
+        quote: probe.quote || '',
+        source: probe.source || 'poll',
+      })
+    } catch (error) {
+      console.error('Không báo được kết quả dò vùng chọn:', error)
+    }
+  }
+
+  function startSelectionPolling() {
+    stopSelectionPolling()
+    if (destroyed || !ready) return
+    pollTimer = window.setInterval(pollSelections, SELECTION_POLL_MS)
+    pollSelections()
   }
 
   function handleContent(contents) {
@@ -516,6 +597,7 @@ export function createReaderEngine({ container, callbacks = {} } = {}) {
 
   function releaseResources() {
     ready = false
+    stopSelectionPolling()
     stopObservingContainerSize()
     cleanupAllBindings()
 
@@ -611,6 +693,7 @@ export function createReaderEngine({ container, callbacks = {} } = {}) {
 
       scheduleLocationRefresh()
       ready = true
+      startSelectionPolling()
       return {
         title,
         author,
@@ -663,6 +746,7 @@ export function createReaderEngine({ container, callbacks = {} } = {}) {
     if (destroyed) return
     destroyed = true
     ready = false
+    stopSelectionPolling()
     cleanupAllBindings()
     // Nếu đang mở dở, open() sẽ tự dọn trong finally sau khi tác vụ nền kết thúc.
     if (!opening) releaseResources()
