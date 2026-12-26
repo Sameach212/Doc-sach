@@ -2,10 +2,14 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { createReaderEngine } from '../services/readerEngine.js'
 import {
+  addAnnotation,
+  deleteAnnotation,
   getBookForReading,
+  listAnnotations,
   loadProgress,
   markBookOpened,
   saveProgress,
+  updateAnnotation,
 } from '../services/library.js'
 import {
   FONT_SCALES,
@@ -44,6 +48,17 @@ const location = ref({
 const selected = ref(null)
 const actionNotice = ref('')
 const stageNotice = ref('')
+
+// Đánh dấu (Bước 7): danh sách annotation của sách đang đọc và đánh dấu đang chọn.
+const annotations = ref([])
+const activeHighlight = ref(null)
+const showColorPicker = ref(false)
+const HIGHLIGHT_COLORS = [
+  { name: 'yellow', label: 'Vàng', fill: '#fde68a' },
+  { name: 'green', label: 'Xanh lá', fill: '#86efac' },
+  { name: 'blue', label: 'Xanh dương', fill: '#93c5fd' },
+  { name: 'pink', label: 'Hồng', fill: '#f9a8d4' },
+]
 
 // Cài đặt đọc (Bước 6): cỡ chữ và màu nền, nhớ trong localStorage.
 const initialSettings = loadReaderSettings()
@@ -194,11 +209,129 @@ function handleCrossPageSelection() {
   showStageNotice('Vùng chọn vắt qua hai trang nên chưa được nhận. Hãy chọn lại gọn trong một trang.')
 }
 
+function findAnnotationByCfi(cfiRange) {
+  return annotations.value.find((item) => item.cfiRange === cfiRange) || null
+}
+
+function handleHighlightClick(payload) {
+  const cfiRange = payload?.cfiRange || payload?.data?.cfiRange || ''
+  if (!cfiRange) return
+  const found = findAnnotationByCfi(cfiRange)
+  activeHighlight.value = {
+    cfiRange,
+    color: found?.color || payload?.data?.color || 'yellow',
+    quote: found?.quote || payload?.data?.quote || '',
+    id: found?.id || null,
+  }
+  showColorPicker.value = false
+  // Đóng thanh chọn chữ để không che bảng thao tác đánh dấu.
+  clearSelectionState()
+}
+
+async function createHighlight(color) {
+  if (!selected.value) return
+  const snapshot = selected.value
+  const existing = findAnnotationByCfi(snapshot.cfiRange)
+  if (existing) {
+    await changeHighlightColor(existing, color)
+    dismissSelection()
+    return
+  }
+
+  if (isSavedBook.value && props.book?.id) {
+    try {
+      const record = await addAnnotation(props.book.id, {
+        cfiRange: snapshot.cfiRange,
+        spineHref: snapshot.spineHref,
+        quote: snapshot.quote,
+        color,
+        note: null,
+      })
+      annotations.value = [record, ...annotations.value]
+      engine?.addHighlight?.({
+        cfiRange: record.cfiRange,
+        quote: record.quote,
+        color: record.color,
+        note: record.note,
+        spineHref: record.spineHref,
+      })
+    } catch (error) {
+      console.warn('Không lưu được đánh dấu:', error)
+      showStageNotice('Không lưu được đánh dấu. Hãy thử lại.')
+      return
+    }
+  } else {
+    const temp = {
+      id: null,
+      bookId: null,
+      cfiRange: snapshot.cfiRange,
+      spineHref: snapshot.spineHref,
+      quote: snapshot.quote,
+      color,
+      note: null,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    }
+    annotations.value = [temp, ...annotations.value]
+    engine?.addHighlight?.({
+      cfiRange: temp.cfiRange,
+      quote: temp.quote,
+      color: temp.color,
+      note: temp.note,
+      spineHref: temp.spineHref,
+    })
+  }
+
+  dismissSelection()
+}
+
+async function changeHighlightColor(target, color) {
+  const annotation =
+    typeof target === 'string'
+      ? findAnnotationByCfi(target)
+      : target || activeHighlight.value
+  if (!annotation?.cfiRange) return
+  const cfiRange = annotation.cfiRange
+  const record = findAnnotationByCfi(cfiRange)
+  if (record?.id) {
+    try {
+      await updateAnnotation(record.id, { color })
+      record.color = color
+      record.updatedAt = Date.now()
+    } catch (error) {
+      console.warn('Không cập nhật được màu đánh dấu:', error)
+    }
+  } else {
+    const local = annotations.value.find((item) => item.cfiRange === cfiRange)
+    if (local) local.color = color
+  }
+  engine?.updateHighlightColor?.(cfiRange, color)
+  if (activeHighlight.value?.cfiRange === cfiRange) activeHighlight.value.color = color
+}
+
+async function deleteHighlight(cfiRangeArg) {
+  const cfiRange = cfiRangeArg || activeHighlight.value?.cfiRange
+  if (!cfiRange) return
+  const record = findAnnotationByCfi(cfiRange)
+  if (record?.id) {
+    try {
+      await deleteAnnotation(record.id)
+    } catch (error) {
+      console.warn('Không xóa được đánh dấu:', error)
+    }
+  }
+  annotations.value = annotations.value.filter((item) => item.cfiRange !== cfiRange)
+  engine?.removeHighlight?.(cfiRange)
+  if (activeHighlight.value?.cfiRange === cfiRange) activeHighlight.value = null
+}
+
 function handleRelocated(nextLocation) {
   location.value = nextLocation
   queueProgressSave(nextLocation?.cfi || '')
   // Đổi trang hoặc đổi chương (kể cả khi xoay màn hình làm bố cục đổi) thì bản chụp cũ không còn đúng.
   if (selected.value) clearSelectionState()
+  activeHighlight.value = null
+  showColorPicker.value = false
 }
 
 function destroyEngine() {
@@ -246,6 +379,9 @@ async function startReader() {
       },
       onRelocated(nextLocation) {
         if (token === sessionToken) handleRelocated(nextLocation)
+      },
+      onHighlightClick(payload) {
+        if (token === sessionToken) handleHighlightClick(payload)
       },
     },
   })
@@ -301,6 +437,18 @@ async function startReader() {
       markBookOpened(props.book.id).catch((error) => {
         console.warn('Không cập nhật được lần đọc gần nhất:', error)
       })
+
+      // Tải đánh dấu/ghi chú đã lưu và vẽ lại trên sách.
+      try {
+        const list = await listAnnotations(props.book.id)
+        if (token !== sessionToken) return
+        annotations.value = list
+        currentEngine.loadAnnotations(list)
+      } catch (error) {
+        console.warn('Không tải được danh sách đánh dấu:', error)
+      }
+    } else {
+      annotations.value = []
     }
 
     isLoading.value = false
@@ -320,6 +468,8 @@ async function turnPage(direction) {
   isTurning.value = true
   hideStageNotice()
   clearSelectionState()
+  activeHighlight.value = null
+  showColorPicker.value = false
   current.clearNativeSelection()
 
   try {
@@ -582,7 +732,11 @@ onBeforeUnmount(() => {
           </div>
 
           <div class="selection-actions">
-            <button class="selection-action" type="button" @click="handlePlaceholderAction('mark')">
+            <button
+              class="selection-action"
+              type="button"
+              @click="showColorPicker = !showColorPicker"
+            >
               Đánh dấu
             </button>
             <button class="selection-action" type="button" @click="handlePlaceholderAction('note')">
@@ -594,6 +748,75 @@ onBeforeUnmount(() => {
               @click="handlePlaceholderAction('translate')"
             >
               Dịch
+            </button>
+          </div>
+
+          <div v-if="showColorPicker" class="color-row" role="group" aria-label="Chọn màu đánh dấu">
+            <button
+              v-for="color in HIGHLIGHT_COLORS"
+              :key="color.name"
+              class="color-button"
+              type="button"
+              :style="{ background: color.fill }"
+              :aria-label="'Đánh dấu màu ' + color.label"
+              @click="createHighlight(color.name)"
+            ></button>
+          </div>
+
+          <p v-if="actionNotice" class="selection-notice" role="status" aria-live="polite">
+            {{ actionNotice }}
+          </p>
+        </div>
+      </section>
+    </Transition>
+
+    <Transition name="sheet">
+      <section v-if="activeHighlight" class="selection-sheet" aria-label="Thao tác đánh dấu">
+        <div class="selection-inner">
+          <div class="selection-top">
+            <p class="selection-label">Đánh dấu</p>
+            <button
+              class="selection-close"
+              type="button"
+              aria-label="Đóng"
+              @click="activeHighlight = null"
+            >
+              <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+                <path
+                  d="m5.5 5.5 9 9m0-9-9 9"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                />
+              </svg>
+            </button>
+          </div>
+
+          <blockquote class="selection-quote">{{ activeHighlight.quote || 'Đoạn đã đánh dấu' }}</blockquote>
+
+          <div class="color-row" role="group" aria-label="Đổi màu đánh dấu">
+            <button
+              v-for="color in HIGHLIGHT_COLORS"
+              :key="color.name"
+              class="color-button"
+              type="button"
+              :class="{ 'is-active': activeHighlight.color === color.name }"
+              :style="{ background: color.fill }"
+              :aria-label="'Đổi sang màu ' + color.label"
+              @click="changeHighlightColor(null, color.name)"
+            ></button>
+          </div>
+
+          <div class="selection-actions">
+            <button class="selection-action" type="button" @click="handlePlaceholderAction('note')">
+              Ghi chú
+            </button>
+            <button class="selection-action" type="button" @click="handlePlaceholderAction('translate')">
+              Dịch
+            </button>
+            <button class="selection-action selection-action-danger" type="button" @click="deleteHighlight()">
+              Xóa
             </button>
           </div>
 

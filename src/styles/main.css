@@ -1901,3 +1901,42 @@ h2 {
     animation: none !important;
   }
 }
+
+/* Bước 7: chọn màu đánh dấu */
+.color-row {
+  display: flex;
+  gap: 12px;
+  justify-content: center;
+  margin-top: 12px;
+}
+
+.color-button {
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  border: 2px solid rgba(31, 42, 36, 0.16);
+  cursor: pointer;
+  padding: 0;
+}
+
+.color-button.is-active {
+  border-color: #1f4d3a;
+  box-shadow: 0 0 0 2px rgba(31, 77, 58, 0.18);
+}
+
+.reader-shell.is-dark .color-button {
+  border-color: rgba(222, 216, 203, 0.24);
+}
+
+.reader-shell.is-dark .color-button.is-active {
+  border-color: #9fd0b8;
+  box-shadow: 0 0 0 2px rgba(159, 208, 184, 0.2);
+}
+
+.selection-action-danger {
+  color: #b42318;
+}
+
+.reader-shell.is-dark .selection-action-danger {
+  color: #ff9b8a;
+}

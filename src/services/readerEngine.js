@@ -77,7 +77,7 @@ function cleanMetadataValue(value) {
  * @param {(location: object) => void} [options.onRelocated] Báo số trang hiện tại
  */
 export function createReaderEngine({ container, callbacks = {} } = {}) {
-  const { onSelection, onCrossPageSelection, onRelocated } = callbacks
+  const { onSelection, onCrossPageSelection, onRelocated, onHighlightClick } = callbacks
 
   /** @type {Map<Document, { frame: HTMLIFrameElement | null, cleanup: () => void }>} */
   const bindings = new Map()
@@ -96,6 +96,10 @@ export function createReaderEngine({ container, callbacks = {} } = {}) {
   let ready = false
   let destroyed = false
   let currentCfi = ''
+
+  // Đánh dấu (Bước 7): danh sách annotation đang hiển thị và các CFI đã vẽ.
+  let loadedAnnotations = []
+  const drawnHighlights = new Set()
 
   let pollTimer = null
 
@@ -633,6 +637,8 @@ export function createReaderEngine({ container, callbacks = {} } = {}) {
   function releaseResources() {
     ready = false
     currentCfi = ''
+    loadedAnnotations = []
+    drawnHighlights.clear()
     stopSelectionPolling()
     stopObservingContainerSize()
     cleanupAllBindings()
@@ -730,6 +736,14 @@ export function createReaderEngine({ container, callbacks = {} } = {}) {
       createdRendition.hooks.content.register(handleContent)
       createdRendition.hooks.unloaded.register(handleUnloaded)
       createdRendition.on('relocated', handleRelocated)
+      createdRendition.on('markClicked', (cfiRange, data) => {
+        if (destroyed) return
+        try {
+          onHighlightClick?.({ cfiRange, data })
+        } catch (error) {
+          console.error('Không xử lý được chạm đánh dấu:', error)
+        }
+      })
       observeContainerSize()
 
       // Khôi phục vị trí đã lưu trước. CFI sai hoặc không còn dùng được thì mở từ đầu.
@@ -854,6 +868,94 @@ export function createReaderEngine({ container, callbacks = {} } = {}) {
     return true
   }
 
+  const HIGHLIGHT_FILL = {
+    yellow: '#fde68a',
+    green: '#86efac',
+    blue: '#93c5fd',
+    pink: '#f9a8d4',
+  }
+
+  function highlightStyles(color) {
+    const fill = HIGHLIGHT_FILL[color] || HIGHLIGHT_FILL.yellow
+    return { fill, 'fill-opacity': '0.45', 'mix-blend-mode': 'multiply' }
+  }
+
+  function drawHighlight(item) {
+    if (destroyed || !rendition || !ready) return
+    if (!item || typeof item.cfiRange !== 'string' || !isPlausibleCfi(item.cfiRange)) return
+    if (drawnHighlights.has(item.cfiRange)) return
+    try {
+      rendition.annotations.highlight(
+        item.cfiRange,
+        {
+          cfiRange: item.cfiRange,
+          quote: item.quote || '',
+          color: item.color || 'yellow',
+          note: item.note || null,
+          spineHref: item.spineHref || '',
+        },
+        null,
+        'epubjs-hl',
+        highlightStyles(item.color || 'yellow'),
+      )
+      drawnHighlights.add(item.cfiRange)
+    } catch (error) {
+      console.warn('Không vẽ được đánh dấu:', error)
+    }
+  }
+
+  function loadAnnotations(list) {
+    loadedAnnotations = Array.isArray(list) ? list.slice() : []
+    if (destroyed || !ready || !rendition) return
+    for (const item of loadedAnnotations) drawHighlight(item)
+  }
+
+  function addHighlight(item) {
+    if (!item || typeof item.cfiRange !== 'string' || !item.cfiRange) return false
+    const index = loadedAnnotations.findIndex((entry) => entry.cfiRange === item.cfiRange)
+    if (index >= 0) loadedAnnotations[index] = { ...loadedAnnotations[index], ...item }
+    else loadedAnnotations.push(item)
+    if (!destroyed && ready) drawHighlight(item)
+    return true
+  }
+
+  function updateHighlightColor(cfiRange, color) {
+    if (!cfiRange) return
+    try {
+      rendition?.annotations?.remove(cfiRange, 'highlight')
+    } catch {
+      // Bỏ qua.
+    }
+    drawnHighlights.delete(cfiRange)
+    const item = loadedAnnotations.find((entry) => entry.cfiRange === cfiRange)
+    if (item) item.color = color
+    const toDraw = item || { cfiRange, color, quote: '' }
+    if (!destroyed && ready) drawHighlight(toDraw)
+  }
+
+  function removeHighlight(cfiRange) {
+    if (!cfiRange) return
+    try {
+      rendition?.annotations?.remove(cfiRange, 'highlight')
+    } catch {
+      // Bỏ qua.
+    }
+    drawnHighlights.delete(cfiRange)
+    loadedAnnotations = loadedAnnotations.filter((entry) => entry.cfiRange !== cfiRange)
+  }
+
+  function clearHighlights() {
+    for (const cfiRange of Array.from(drawnHighlights)) {
+      try {
+        rendition?.annotations?.remove(cfiRange, 'highlight')
+      } catch {
+        // Bỏ qua.
+      }
+    }
+    drawnHighlights.clear()
+    loadedAnnotations = []
+  }
+
   function destroy() {
     if (destroyed) return
     destroyed = true
@@ -878,6 +980,11 @@ export function createReaderEngine({ container, callbacks = {} } = {}) {
     prev,
     setTheme,
     setFontSize,
+    loadAnnotations,
+    addHighlight,
+    updateHighlightColor,
+    removeHighlight,
+    clearHighlights,
     clearNativeSelection,
     destroy,
     getSecurityReport,

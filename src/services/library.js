@@ -27,6 +27,65 @@ function fallbackTitle(fileName) {
   return name || 'Sách không tên'
 }
 
+function createAnnotationId() {
+  if (typeof globalThis.crypto?.randomUUID === 'function') return globalThis.crypto.randomUUID()
+  return `note-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+const HIGHLIGHT_COLORS = ['yellow', 'green', 'blue', 'pink']
+
+/** Tạo bản ghi annotation mới trong Dexie. Trả về bản ghi đã lưu. */
+export async function addAnnotation(bookId, data) {
+  if (!bookId) throw new Error('MISSING_BOOK')
+  const now = Date.now()
+  const record = {
+    id: createAnnotationId(),
+    bookId,
+    cfiRange: String(data?.cfiRange || ''),
+    spineHref: String(data?.spineHref || ''),
+    quote: String(data?.quote || ''),
+    color: HIGHLIGHT_COLORS.includes(data?.color) ? data.color : 'yellow',
+    note: data?.note ? String(data.note) : null,
+    createdAt: now,
+    updatedAt: now,
+  }
+  await db.annotations.add(record)
+  return record
+}
+
+/** Danh sách annotation của một sách, mới nhất trước. */
+export async function listAnnotations(bookId) {
+  if (!bookId) return []
+  const rows = await db.annotations.where('bookId').equals(bookId).toArray()
+  return rows.sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0))
+}
+
+/** Cập nhật một annotation (màu, ghi chú, thời gian). */
+export async function updateAnnotation(id, patch) {
+  if (!id) return false
+  const changes = { updatedAt: Date.now() }
+  if (patch && Object.prototype.hasOwnProperty.call(patch, 'color')) {
+    changes.color = HIGHLIGHT_COLORS.includes(patch.color) ? patch.color : 'yellow'
+  }
+  if (patch && Object.prototype.hasOwnProperty.call(patch, 'note')) {
+    changes.note = patch.note ? String(patch.note) : null
+  }
+  if (patch && Object.prototype.hasOwnProperty.call(patch, 'quote')) {
+    changes.quote = String(patch.quote || '')
+  }
+  if (patch && Object.prototype.hasOwnProperty.call(patch, 'spineHref')) {
+    changes.spineHref = String(patch.spineHref || '')
+  }
+  await db.annotations.update(id, changes)
+  return true
+}
+
+/** Xóa một annotation theo id. */
+export async function deleteAnnotation(id) {
+  if (!id) return
+  await db.annotations.delete(id)
+}
+
 function createBookId() {
   if (typeof globalThis.crypto?.randomUUID === 'function') return globalThis.crypto.randomUUID()
   return `book-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
