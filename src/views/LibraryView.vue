@@ -1,5 +1,6 @@
 <script setup>
 import { onBeforeUnmount, ref } from 'vue'
+import TranslateTrial from '../components/TranslateTrial.vue'
 
 const emit = defineEmits(['open-book'])
 
@@ -74,7 +75,7 @@ onBeforeUnmount(() => {
             <h1>Tủ Sách</h1>
           </div>
         </div>
-        <span class="preview-pill">Bước 2</span>
+        <span class="preview-pill">Bước 3</span>
       </div>
     </header>
 
@@ -220,6 +221,8 @@ onBeforeUnmount(() => {
           chọn tệp trong Files.
         </p>
       </section>
+
+      <TranslateTrial />
 
       <p class="privacy-note">
         <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">

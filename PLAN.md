@@ -2,7 +2,7 @@
 
 - **Phiên bản kế hoạch:** v3 (đã bổ sung dịch theo câu dưới 500 byte, xuất/nhập JSON, kiểm tra chọn chữ iframe và chặn script).
 - **Cập nhật:** 26/12/2026.
-- **Trạng thái:** Đã hoàn thành Bước 1 (khung Vue 3 + Vite, giao diện Thư viện tạm, manifest + icon + thẻ iOS, GitHub Actions deploy GitHub Pages); người dùng đã xác nhận Action xanh và app cài trên iPhone chạy được. Đã hoàn thành Bước 2: người dùng xác nhận chọn chữ trên iPhone thật đã chạy và tệp thử script không chạy script. Safari iPhone không chạy event listener trong iframe sandbox thiếu `allow-scripts`, nên trang cha kiểm tra vùng chọn định kỳ (`iframe.contentWindow.getSelection()`, 300ms khi màn hình đọc đang mở); sandbox và phần chặn script giữ nguyên, dòng chẩn đoán tạm đã bỏ. Đang làm Bước 3: ô “Dịch thử” với Google (không chính thức) và MyMemory.
+- **Trạng thái:** Đã hoàn thành Bước 1 (khung Vue 3 + Vite, giao diện Thư viện tạm, manifest + icon + thẻ iOS, GitHub Actions deploy GitHub Pages); người dùng đã xác nhận Action xanh và app cài trên iPhone chạy được. Đã hoàn thành Bước 2: người dùng xác nhận chọn chữ trên iPhone thật đã chạy và tệp thử script không chạy script. Safari iPhone không chạy event listener trong iframe sandbox thiếu `allow-scripts`, nên trang cha kiểm tra vùng chọn định kỳ (`iframe.contentWindow.getSelection()`, 300ms khi màn hình đọc đang mở); sandbox và phần chặn script giữ nguyên, dòng chẩn đoán tạm đã bỏ. Đã làm Bước 3 trên PC: ô “Dịch thử” với Google (không chính thức) và MyMemory, chia câu dưới 500 byte, hiện nguồn/thời gian/lỗi; **chờ người dùng thử trên iPhone thật** để chốt nguồn dịch.
 - **Đồng ý gửi chữ ra ngoài:** Người dùng đã xác nhận **đồng ý** (26/12/2026) gửi phần chữ cần dịch tới dịch vụ bên ngoài: Google Translate công khai không chính thức và MyMemory. Cổng bắt buộc trước Bước 3 đã mở. Trong Bước 2 chưa có chức năng dịch và không gửi chữ ra ngoài.
 
 ---
@@ -331,9 +331,21 @@ Làm:
 - EPUB thử có script không chạy dấu hiệu nào; iframe không có quyền chạy script.
 - Nếu chọn chữ không ổn định: dừng, sửa hướng trước khi làm tiếp.
 
-### Bước 3 — Cổng đồng ý và thử nguồn dịch
+### Bước 3 — Cổng đồng ý và thử nguồn dịch (ĐÃ LÀM TRÊN PC — CHỜ NGƯỜI DÙNG THỬ TRÊN IPHONE)
 
 Điều kiện: chỉ làm khi người dùng đã trả lời rõ **đồng ý** gửi chữ tới dịch vụ bên ngoài. Nếu **không đồng ý**, thay Bước 3 và Bước 10 bằng nút Sao chép/Chia sẻ đoạn chữ, không gọi API.
+
+Kết quả đã làm (26/12/2026):
+
+- Cổng đồng ý đã mở: người dùng xác nhận đồng ý gửi chữ tới Google Translate công khai không chính thức và MyMemory.
+- Ô “Dịch thử” tạm đặt ở màn hình Thư viện (`src/components/TranslateTrial.vue`): nhập/dán đoạn, chọn chiều Anh → Việt hoặc Việt → Anh, nút “Thử Google” và “Thử MyMemory”, nút “Hủy yêu cầu”. Mỗi lần thử hiện rõ nguồn, thời gian (ms/giây), số phần đã gửi, số byte lớn nhất của một phần, bản dịch hoặc lỗi (loại lỗi + thông báo tiếng Việt + chi tiết dịch vụ trả về). Chưa lưu cache, chưa nối vào màn hình đọc.
+- Chia đoạn dài: `src/utils/sentence.js` tách đoạn → câu bằng `Intl.Segmenter` (có luật dự phòng không cắt ở số thập phân, từ viết tắt, dấu ba chấm) → gom câu cùng đoạn thành phần ≤ 480 byte UTF-8 (trần an toàn dưới 500 byte). Câu quá dài tách tiếp theo dấu ngăn mệnh đề (phẩy, chấm phẩy, hai chấm, gạch ngang) → khoảng trắng → cụm ký tự (grapheme) để không vỡ chữ Việt/emoji. Đo byte bằng `TextEncoder`, không đo số ký tự.
+- Gọi dịch: `src/services/translation/providers.js` + `src/services/translation/index.js`. Gửi tuần tự từng phần, nghỉ 150ms giữa các phần, dừng ngay khi gặp lỗi, ghép bản dịch đã xong và báo rõ phần còn thiếu. Có hủy giữa chừng bằng `AbortController`; mỗi yêu cầu hết giờ sau 15 giây.
+- Google (không chính thức): dùng `https://clients5.google.com/translate_a/t?client=dict-chrome-ex` (trả JSON, có `Access-Control-Allow-Origin: *`). Điểm truy cập `translate.googleapis.com/translate_a/single?client=gtx` trả HTTP 429 từ mạng PC đang thử nên không dùng. Google báo giới hạn bằng HTTP 429 → thông báo “Quá nhiều yêu cầu”.
+- MyMemory: `https://api.mymemory.translated.net/get?q=...&langpair=en|vi` (có `Access-Control-Allow-Origin: *`). Ngôn ngữ sai vẫn trả HTTP 200 kèm `responseStatus`/`responseDetails`; hết hạn mức nhận biết qua `quotaFinished: true`, `responseStatus: 429` hoặc `responseDetails` có “MYMEMORY WARNING” → thông báo “Hết hạn mức”.
+- Phân loại lỗi hiển thị: Hết hạn mức, Quá nhiều yêu cầu, Không kết nối được (mạng/CORS), Quá thời gian chờ, Phản hồi không hợp lệ, Dịch vụ báo lỗi, Đã hủy.
+- Đã kiểm tra trên PC (Node 22 gọi thẳng mạng và `npm run build` đạt): chia phần cho tiếng Anh nhiều câu (2 phần, lớn nhất 458 byte), tiếng Việt có dấu (2 phần, lớn nhất 431 byte), một câu quá dài 2670 byte (6 phần, lớn nhất 468 byte), một “từ” rất dài có emoji (2 phần, lớn nhất 477 byte), hai đoạn văn (4 phần, giữ xuống đoạn); nối các phần lại đúng văn bản gốc; mọi phần đều dưới 500 byte. Gọi thật: Google en→vi và vi→en đều đúng; MyMemory en→vi và vi→en đều đúng; một đoạn 619 byte qua Google chia 2 phần, dịch xong và ghép đúng thứ tự. Chưa kiểm tra trong trình duyệt/iPhone thật.
+- Tạm chọn Google làm nguồn chính, MyMemory làm nguồn dự phòng theo tốc độ và kết quả trên PC; chỉ chốt sau khi người dùng thử trên iPhone thật.
 
 Làm:
 
@@ -342,6 +354,8 @@ Làm:
 - Chọn nguồn chính, nguồn dự phòng; ghi lại kết quả vào tài liệu dự án.
 
 Đạt khi: gọi được từ app đã cài trên iPhone theo cả hai chiều; biết rõ cách nhận biết hết hạn mức; chốt nguồn. Nếu cả hai không chạy, dừng lại chọn hướng khác trước khi làm giao diện dịch.
+
+Đã đạt trên PC: chia phần dưới 500 byte, gọi cả hai nguồn theo cả hai chiều, phân loại lỗi và hiện nguồn/thời gian/lỗi. Còn chờ trên iPhone thật: bấm “Thử Google” và “Thử MyMemory” trong app đã cài (một câu ngắn và một đoạn dài) để xem CORS, thời gian phản hồi và thông báo khi hết hạn mức; sau đó chốt nguồn chính/dự phòng.
 
 ### Bước 4 — Thư viện Dexie, thêm sách từ Files, dấu vân tay
 
