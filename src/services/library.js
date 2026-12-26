@@ -37,11 +37,26 @@ const HIGHLIGHT_COLORS = ['yellow', 'green', 'blue', 'pink']
 /** Tạo bản ghi annotation mới trong Dexie. Trả về bản ghi đã lưu. */
 export async function addAnnotation(bookId, data) {
   if (!bookId) throw new Error('MISSING_BOOK')
+  const cfiRange = String(data?.cfiRange || '')
+  // Tránh bản ghi trùng cùng CFI: cập nhật bản cũ thay vì thêm mới.
+  const existingRows = await db.annotations.where('bookId').equals(bookId).toArray()
+  const existing = existingRows.find((row) => row.cfiRange === cfiRange)
+  if (existing) {
+    await updateAnnotation(existing.id, {
+      color: data?.color,
+      note: data?.note,
+      quote: data?.quote,
+      spineHref: data?.spineHref,
+    })
+    const refreshed = await db.annotations.get(existing.id)
+    return refreshed || { ...existing, ...data, updatedAt: Date.now() }
+  }
+
   const now = Date.now()
   const record = {
     id: createAnnotationId(),
     bookId,
-    cfiRange: String(data?.cfiRange || ''),
+    cfiRange,
     spineHref: String(data?.spineHref || ''),
     quote: String(data?.quote || ''),
     color: HIGHLIGHT_COLORS.includes(data?.color) ? data.color : 'yellow',
@@ -57,7 +72,23 @@ export async function addAnnotation(bookId, data) {
 export async function listAnnotations(bookId) {
   if (!bookId) return []
   const rows = await db.annotations.where('bookId').equals(bookId).toArray()
-  return rows.sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0))
+  // Dọn bản ghi trùng cùng CFI, giữ bản mới nhất.
+  const byCfi = new Map()
+  for (const row of rows) {
+    const key = row.cfiRange || row.id
+    const prev = byCfi.get(key)
+    if (!prev || (row.updatedAt || row.createdAt || 0) > (prev.updatedAt || prev.createdAt || 0)) {
+      byCfi.set(key, row)
+    }
+  }
+  const keepIds = new Set(Array.from(byCfi.values()).map((row) => row.id))
+  const duplicates = rows.filter((row) => !keepIds.has(row.id))
+  if (duplicates.length > 0) {
+    await db.annotations.bulkDelete(duplicates.map((row) => row.id))
+  }
+  return Array.from(byCfi.values()).sort(
+    (a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0),
+  )
 }
 
 /** Cập nhật một annotation (màu, ghi chú, thời gian). */

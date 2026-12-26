@@ -96,6 +96,7 @@ export function createReaderEngine({ container, callbacks = {} } = {}) {
   let ready = false
   let destroyed = false
   let currentCfi = ''
+  let currentTheme = 'light'
 
   // Đánh dấu (Bước 7): danh sách annotation đang hiển thị và các CFI đã vẽ.
   let loadedAnnotations = []
@@ -142,6 +143,14 @@ export function createReaderEngine({ container, callbacks = {} } = {}) {
       // (lấy theo cửa sổ thay vì khung đọc) và sẽ làm chữ tràn ngang.
       rendition.resize(width, height)
       scheduleLocationRefresh()
+      // Xoay máy/đổi kích thước làm chữ xếp lại: vẽ lại highlight từ CFI.
+      window.requestAnimationFrame(() => {
+        if (destroyed) return
+        window.requestAnimationFrame(() => {
+          if (destroyed) return
+          refreshHighlights()
+        })
+      })
     } catch (error) {
       console.warn('Không đổi được kích thước khung đọc:', error)
     }
@@ -728,9 +737,10 @@ export function createReaderEngine({ container, callbacks = {} } = {}) {
       // Đăng ký và chọn theme, cỡ chữ trước khi hiển thị để chương đầu và các
       // chương sau đều dùng đúng màu, cỡ chữ.
       const themes = createdRendition.themes
+      currentTheme = normalizeThemeName(options?.appearance?.theme)
       themes.register('light', READER_THEMES.light)
       themes.register('dark', READER_THEMES.dark)
-      themes.select(normalizeThemeName(options?.appearance?.theme))
+      themes.select(currentTheme)
       themes.fontSize(fontSizeValue(options?.appearance?.fontSize))
 
       createdRendition.hooks.content.register(handleContent)
@@ -829,8 +839,11 @@ export function createReaderEngine({ container, callbacks = {} } = {}) {
 
   function setTheme(name) {
     if (destroyed || !rendition) return false
+    const normalized = normalizeThemeName(name)
+    currentTheme = normalized
     try {
-      rendition.themes.select(normalizeThemeName(name))
+      rendition.themes.select(normalized)
+      refreshHighlights()
       return true
     } catch (error) {
       console.warn('Không đổi được màu nền sách:', error)
@@ -865,19 +878,32 @@ export function createReaderEngine({ container, callbacks = {} } = {}) {
     }
     if (destroyed) return false
     scheduleLocationRefresh()
+    // Chữ đã xếp lại: gỡ overlay cũ và vẽ lại từ CFI để highlight không lệch.
+    window.requestAnimationFrame(() => {
+      if (destroyed) return
+      window.requestAnimationFrame(() => {
+        if (destroyed) return
+        refreshHighlights()
+      })
+    })
     return true
   }
 
   const HIGHLIGHT_FILL = {
-    yellow: '#fde68a',
-    green: '#86efac',
-    blue: '#93c5fd',
-    pink: '#f9a8d4',
+    yellow: '#FFE066',
+    green: '#A8E6A1',
+    blue: '#A5D8FF',
+    pink: '#FFC2D9',
   }
 
   function highlightStyles(color) {
     const fill = HIGHLIGHT_FILL[color] || HIGHLIGHT_FILL.yellow
-    return { fill, 'fill-opacity': '0.45', 'mix-blend-mode': 'multiply' }
+    const isDark = currentTheme === 'dark'
+    return {
+      fill,
+      'fill-opacity': isDark ? '0.3' : '0.45',
+      'mix-blend-mode': isDark ? 'screen' : 'multiply',
+    }
   }
 
   function drawHighlight(item) {
@@ -956,6 +982,19 @@ export function createReaderEngine({ container, callbacks = {} } = {}) {
     loadedAnnotations = []
   }
 
+  function refreshHighlights() {
+    if (destroyed || !ready || !rendition) return
+    for (const cfiRange of Array.from(drawnHighlights)) {
+      try {
+        rendition.annotations.remove(cfiRange, 'highlight')
+      } catch {
+        // Bỏ qua.
+      }
+    }
+    drawnHighlights.clear()
+    for (const item of loadedAnnotations) drawHighlight(item)
+  }
+
   function destroy() {
     if (destroyed) return
     destroyed = true
@@ -984,6 +1023,7 @@ export function createReaderEngine({ container, callbacks = {} } = {}) {
     addHighlight,
     updateHighlightColor,
     removeHighlight,
+    refreshHighlights,
     clearHighlights,
     clearNativeSelection,
     destroy,

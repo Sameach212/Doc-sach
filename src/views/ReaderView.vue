@@ -1,6 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { createReaderEngine } from '../services/readerEngine.js'
+import { cfiRangesOverlap } from '../utils/cfi.js'
 import {
   addAnnotation,
   deleteAnnotation,
@@ -54,10 +55,10 @@ const annotations = ref([])
 const activeHighlight = ref(null)
 const showColorPicker = ref(false)
 const HIGHLIGHT_COLORS = [
-  { name: 'yellow', label: 'Vàng', fill: '#fde68a' },
-  { name: 'green', label: 'Xanh lá', fill: '#86efac' },
-  { name: 'blue', label: 'Xanh dương', fill: '#93c5fd' },
-  { name: 'pink', label: 'Hồng', fill: '#f9a8d4' },
+  { name: 'yellow', label: 'Vàng', fill: '#FFE066' },
+  { name: 'green', label: 'Xanh lá', fill: '#A8E6A1' },
+  { name: 'blue', label: 'Xanh dương', fill: '#A5D8FF' },
+  { name: 'pink', label: 'Hồng', fill: '#FFC2D9' },
 ]
 
 // Cài đặt đọc (Bước 6): cỡ chữ và màu nền, nhớ trong localStorage.
@@ -236,6 +237,22 @@ async function createHighlight(color) {
     await changeHighlightColor(existing, color)
     dismissSelection()
     return
+  }
+
+  // Nếu vùng chọn giao với đánh dấu cũ thì xóa bản cũ trước, không tạo thêm.
+  const overlapping = annotations.value.filter(
+    (item) => item.cfiRange !== snapshot.cfiRange && cfiRangesOverlap(item.cfiRange, snapshot.cfiRange),
+  )
+  for (const old of overlapping) {
+    if (old?.id) {
+      try {
+        await deleteAnnotation(old.id)
+      } catch (error) {
+        console.warn('Không xóa được đánh dấu cũ:', error)
+      }
+    }
+    annotations.value = annotations.value.filter((item) => item.cfiRange !== old.cfiRange)
+    engine?.removeHighlight?.(old.cfiRange)
   }
 
   if (isSavedBook.value && props.book?.id) {
