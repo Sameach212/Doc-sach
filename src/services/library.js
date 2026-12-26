@@ -1,0 +1,232 @@
+// Thư viện sách (Bước 4): nhập EPUB từ Files, kiểm tra bằng epub.js, tính dấu vân tay
+// SHA-256, chống trùng, lưu Blob + metadata vào Dexie, liệt kê và xóa.
+// Chưa mở sách để đọc (việc đó ở Bước 5).
+
+import { db } from '../db/db.js'
+import { sha256Hex } from '../utils/sha256.js'
+
+const EPUB_NAME_PATTERN = /\.epub$/i
+const OPEN_TIMEOUT_MS = 15000
+
+function createLibraryError(code, cause) {
+  const error = new Error(code)
+  error.code = code
+  if (cause) error.cause = cause
+  return error
+}
+
+function cleanMetadataValue(value) {
+  if (Array.isArray(value)) return cleanMetadataValue(value[0])
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+function fallbackTitle(fileName) {
+  const name = String(fileName || '')
+    .replace(EPUB_NAME_PATTERN, '')
+    .trim()
+  return name || 'Sách không tên'
+}
+
+function createBookId() {
+  if (typeof globalThis.crypto?.randomUUID === 'function') return globalThis.crypto.randomUUID()
+  return `book-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+function isQuotaError(error) {
+  const name = error?.name || error?.inner?.name || ''
+  return name === 'QuotaExceededError' || error?.code === 22
+}
+
+function toBookSummary(record) {
+  return {
+    id: record.id,
+    fingerprint: record.fingerprint,
+    title: record.title,
+    author: record.author,
+    language: record.language,
+    fileName: record.fileName,
+    size: record.size,
+    addedAt: record.addedAt,
+    lastOpenedAt: record.lastOpenedAt || 0,
+  }
+}
+
+/** Chấp nhận tệp có đuôi .epub hoặc kiểu application/epub+zip. */
+export function isEpubFile(file) {
+  if (!file) return false
+  const type = String(file.type || '').toLowerCase()
+  const name = String(file.name || '')
+  return EPUB_NAME_PATTERN.test(name) || type === 'application/epub+zip'
+}
+
+/**
+ * Mở tệp bằng epub.js để kiểm tra EPUB hợp lệ và đọc metadata.
+ * Không giữ đối tượng sách sau khi đọc xong.
+ */
+function readEpubMetadata(arrayBuffer) {
+  return new Promise((resolve, reject) => {
+    const ePubFactory = window.ePub
+    if (typeof ePubFactory !== 'function') {
+      reject(createLibraryError('UNSUPPORTED'))
+      return
+    }
+
+    let book = null
+    let settled = false
+    let timer = null
+
+    const handleOpenFailed = (error) => {
+      finish(createLibraryError('EPUB_INVALID', error))
+    }
+
+    function finish(error, value) {
+      if (settled) return
+      settled = true
+      window.clearTimeout(timer)
+      try {
+        book?.off?.('openFailed', handleOpenFailed)
+      } catch {
+        // Bỏ qua.
+      }
+      try {
+        const destroyed = book?.destroy?.()
+        if (destroyed && typeof destroyed.catch === 'function') destroyed.catch(() => {})
+      } catch {
+        // Không ảnh hưởng kết quả kiểm tra.
+      }
+      if (error) reject(error)
+      else resolve(value)
+    }
+
+    timer = window.setTimeout(() => finish(createLibraryError('EPUB_TIMEOUT')), OPEN_TIMEOUT_MS)
+
+    try {
+      book = ePubFactory(arrayBuffer)
+    } catch (error) {
+      finish(createLibraryError('EPUB_INVALID', error))
+      return
+    }
+
+    try {
+      book.on('openFailed', handleOpenFailed)
+    } catch {
+      // Bỏ qua.
+    }
+
+    Promise.resolve(book.opened).then(
+      () => {
+        const metadata = book?.packaging?.metadata || {}
+        finish(null, {
+          title: cleanMetadataValue(metadata.title),
+          author: cleanMetadataValue(metadata.creator),
+          language: cleanMetadataValue(metadata.language),
+        })
+      },
+      (error) => finish(createLibraryError('EPUB_INVALID', error)),
+    )
+  })
+}
+
+/**
+ * Nhập một tệp EPUB vào thư viện.
+ *
+ * @param {File} file
+ * @returns {Promise<{ ok: true, book: object } | { ok: false, code: string, book?: object, cause?: unknown }>}
+ */
+export async function importBookFile(file) {
+  if (!file) return { ok: false, code: 'NOT_EPUB' }
+  if (!isEpubFile(file)) return { ok: false, code: 'NOT_EPUB' }
+  if (!file.size) return { ok: false, code: 'EMPTY' }
+  if (typeof file.arrayBuffer !== 'function') return { ok: false, code: 'READ_FAILED' }
+
+  let buffer
+  try {
+    buffer = await file.arrayBuffer()
+  } catch (error) {
+    return { ok: false, code: 'READ_FAILED', cause: error }
+  }
+  if (!buffer || buffer.byteLength === 0) return { ok: false, code: 'EMPTY' }
+
+  let fingerprint
+  try {
+    fingerprint = await sha256Hex(buffer)
+  } catch (error) {
+    return { ok: false, code: 'HASH_FAILED', cause: error }
+  }
+
+  try {
+    const existing = await db.books.where('fingerprint').equals(fingerprint).first()
+    if (existing) {
+      return { ok: false, code: 'DUPLICATE', book: toBookSummary(existing) }
+    }
+  } catch (error) {
+    return { ok: false, code: 'SAVE_FAILED', cause: error }
+  }
+
+  let metadata
+  try {
+    metadata = await readEpubMetadata(buffer)
+  } catch (error) {
+    return { ok: false, code: error?.code || 'EPUB_INVALID', cause: error }
+  }
+
+  const record = {
+    id: createBookId(),
+    fingerprint,
+    title: metadata.title || fallbackTitle(file.name),
+    author: metadata.author || '',
+    language: metadata.language || '',
+    fileName: String(file.name || ''),
+    blob: new Blob([buffer], { type: 'application/epub+zip' }),
+    size: buffer.byteLength,
+    addedAt: Date.now(),
+    lastOpenedAt: 0,
+  }
+
+  try {
+    await db.books.add(record)
+  } catch (error) {
+    if (error?.name === 'ConstraintError') {
+      // Một tệp khác cùng dấu vân tay vừa được thêm trong lúc kiểm tra.
+      const existing = await db.books.where('fingerprint').equals(fingerprint).first().catch(() => null)
+      if (existing) return { ok: false, code: 'DUPLICATE', book: toBookSummary(existing) }
+    }
+    return {
+      ok: false,
+      code: isQuotaError(error) ? 'NO_SPACE' : 'SAVE_FAILED',
+      cause: error,
+    }
+  }
+
+  return { ok: true, book: toBookSummary(record) }
+}
+
+/** Danh sách sách đã lưu (không kèm Blob), sắp xếp theo lần đọc gần nhất. */
+export async function listBooks() {
+  const rows = await db.books.toArray()
+  return rows
+    .map(toBookSummary)
+    .sort((a, b) => (b.lastOpenedAt || b.addedAt) - (a.lastOpenedAt || a.addedAt))
+}
+
+/** Xóa sách và dữ liệu đi kèm (vị trí đọc, đánh dấu, ghi chú) trong một giao dịch. */
+export async function deleteBook(bookId) {
+  if (!bookId) return
+  await db.transaction('rw', db.books, db.progress, db.annotations, async () => {
+    await db.books.delete(bookId)
+    await db.progress.delete(bookId)
+    await db.annotations.where('bookId').equals(bookId).delete()
+  })
+}
+
+/** Xin trình duyệt giữ dữ liệu lâu dài nếu hỗ trợ (Safari iOS có thể bỏ qua). */
+export async function requestPersistentStorage() {
+  try {
+    const storage = globalThis.navigator?.storage
+    if (!storage?.persist) return false
+    if (storage.persisted && (await storage.persisted())) return true
+    return await storage.persist()
+  } catch {
+    return false
+  }
+}

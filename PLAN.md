@@ -2,7 +2,7 @@
 
 - **Phiên bản kế hoạch:** v3 (đã bổ sung dịch theo câu dưới 500 byte, xuất/nhập JSON, kiểm tra chọn chữ iframe và chặn script).
 - **Cập nhật:** 26/12/2026.
-- **Trạng thái:** Đã hoàn thành Bước 1 (khung Vue 3 + Vite, giao diện Thư viện tạm, manifest + icon + thẻ iOS, GitHub Actions deploy GitHub Pages); người dùng đã xác nhận Action xanh và app cài trên iPhone chạy được. Đã hoàn thành Bước 2: người dùng xác nhận chọn chữ trên iPhone thật đã chạy và tệp thử script không chạy script. Safari iPhone không chạy event listener trong iframe sandbox thiếu `allow-scripts`, nên trang cha kiểm tra vùng chọn định kỳ (`iframe.contentWindow.getSelection()`, 300ms khi màn hình đọc đang mở); sandbox và phần chặn script giữ nguyên, dòng chẩn đoán tạm đã bỏ. Đã làm Bước 3 trên PC: ô “Dịch thử” với Google (không chính thức) và MyMemory, chia câu dưới 500 byte, hiện nguồn/thời gian/lỗi; **chờ người dùng thử trên iPhone thật** để chốt nguồn dịch.
+- **Trạng thái:** Đã hoàn thành Bước 1 (khung Vue 3 + Vite, giao diện Thư viện tạm, manifest + icon + thẻ iOS, GitHub Actions deploy GitHub Pages); người dùng đã xác nhận Action xanh và app cài trên iPhone chạy được. Đã hoàn thành Bước 2: người dùng xác nhận chọn chữ trên iPhone thật đã chạy và tệp thử script không chạy script. Safari iPhone không chạy event listener trong iframe sandbox thiếu `allow-scripts`, nên trang cha kiểm tra vùng chọn định kỳ (`iframe.contentWindow.getSelection()`, 300ms khi màn hình đọc đang mở); sandbox và phần chặn script giữ nguyên, dòng chẩn đoán tạm đã bỏ. Đã làm Bước 3 trên PC: ô “Dịch thử” với Google (không chính thức) và MyMemory, chia câu dưới 500 byte, hiện nguồn/thời gian/lỗi; đã đẩy lên `main` (commit d092718), **chờ người dùng báo kết quả trên iPhone thật** để chốt nguồn dịch. Đã làm Bước 4 trên PC: Dexie (`tu-sach` với 4 bảng), thêm sách EPUB từ Files, kiểm tra bằng epub.js, SHA-256 chống trùng, lưu Blob, danh sách, xóa có xác nhận, xin giữ dữ liệu lâu dài; **chờ người dùng thử trên iPhone thật**.
 - **Đồng ý gửi chữ ra ngoài:** Người dùng đã xác nhận **đồng ý** (26/12/2026) gửi phần chữ cần dịch tới dịch vụ bên ngoài: Google Translate công khai không chính thức và MyMemory. Cổng bắt buộc trước Bước 3 đã mở. Trong Bước 2 chưa có chức năng dịch và không gửi chữ ra ngoài.
 
 ---
@@ -357,19 +357,27 @@ Làm:
 
 Đã đạt trên PC: chia phần dưới 500 byte, gọi cả hai nguồn theo cả hai chiều, phân loại lỗi và hiện nguồn/thời gian/lỗi. Còn chờ trên iPhone thật: bấm “Thử Google” và “Thử MyMemory” trong app đã cài (một câu ngắn và một đoạn dài) để xem CORS, thời gian phản hồi và thông báo khi hết hạn mức; sau đó chốt nguồn chính/dự phòng.
 
-### Bước 4 — Thư viện Dexie, thêm sách từ Files, dấu vân tay
+### Bước 4 — Thư viện Dexie, thêm sách từ Files, dấu vân tay (ĐÃ LÀM TRÊN PC — CHỜ THỬ IPHONE)
+
+Kết quả đã làm (26/12/2026):
+
+- Cài Dexie 4.4.7. `src/db/db.js`: cơ sở dữ liệu `tu-sach` phiên bản 1 với 4 bảng theo mục 4.1 — `books` (khóa `id`, chỉ mục duy nhất `fingerprint`, `addedAt`, `lastOpenedAt`), `progress` (khóa `bookId`), `annotations` (khóa `id`, chỉ mục `bookId`), `translations` (khóa `key`, chỉ mục `createdAt`). Blob gốc lưu thẳng trong `books.blob`, không chuyển base64.
+- `src/utils/sha256.js`: tính SHA-256 toàn bộ byte bằng Web Crypto (`crypto.subtle.digest`), trả hex 64 ký tự.
+- `src/services/library.js`: `importBookFile(file)` kiểm tra đuôi `.epub`/kiểu `application/epub+zip`, tệp rỗng, đọc ArrayBuffer, tính SHA-256, tra trùng theo `fingerprint`, mở bằng epub.js để kiểm tra EPUB hợp lệ và lấy metadata (tên, tác giả, ngôn ngữ; thiếu tên thì lấy tên tệp), lưu bản ghi `{ id, fingerprint, title, author, language, fileName, blob, size, addedAt, lastOpenedAt }`; `listBooks()` trả danh sách không kèm Blob, sắp xếp theo lần đọc gần nhất; `deleteBook(id)` xóa sách cùng `progress` và `annotations` trong một giao dịch; `requestPersistentStorage()` gọi `navigator.storage.persist()` nếu có.
+- `src/views/LibraryView.vue`: danh sách sách đã lưu (tên, tác giả, dung lượng, ngày thêm), nút “Thêm sách” (bộ chọn chấp nhận `.epub,application/epub+zip,application/octet-stream`), nút “Xóa” mở hộp xác nhận trong app (Hủy/Xóa sách), thông báo tiếng Việt khi thêm xong, trùng sách, tệp không phải EPUB, tệp rỗng, EPUB hỏng, hết chỗ, lỗi lưu. Giữ “Đọc thử không lưu” (màn hình đọc tạm Bước 2), hai tệp thử và ô “Dịch thử” (Bước 3). Chưa mở sách đã lưu để đọc (Bước 5).
+- Đã kiểm tra trên PC (bản build `npm run preview` trong Chromium, thao tác qua nút/file như người dùng): thêm “sach-mau.epub” → báo đã thêm, hiện đúng tên/tác giả/12 KB/ngày; thêm lại cùng tệp → báo sách đã có, không thêm bản trùng; thêm “thu-nghiem-script.epub” → có trong danh sách; tệp `.epub` hỏng → báo “Tệp EPUB bị hỏng hoặc không đọc được…” và không lưu; tệp `.txt` → báo không phải EPUB; tệp rỗng → báo tệp rỗng; hủy chọn tệp → không lỗi, không đổi gì; tải lại trang → sách vẫn còn; đọc IndexedDB: đủ 4 bảng, `blob` là Blob thật (12050 byte = dung lượng tệp), `fingerprint` 64 ký tự hex, metadata đúng; bấm Xóa → hộp xác nhận hiện đúng tên sách, Hủy giữ nguyên sách, Xóa sách xóa đúng và thư viện trống hiện lại; xóa xong thêm lại được. Chưa thử trường hợp hết chỗ (`NO_SPACE`) và chưa thử trên iPhone thật.
 
 Làm:
-
 - Cài Dexie; tạo DB và các bảng theo mục 4.1.
 - Nhập sách từ Files, kiểm tra, metadata, tính SHA-256, chống trùng, lưu Blob, danh sách, xóa có xác nhận, xử lý lỗi file hỏng/hết chỗ.
 - Xin giữ dữ liệu lâu dài nếu hỗ trợ.
 
 Đạt khi:
-
 - Thêm nhiều sách mới bất cứ lúc nào; vuốt tắt app rồi mở lại vẫn còn đủ.
 - Thêm lại cùng file báo sách đã tồn tại; xóa đúng; hủy chọn file không gây lỗi.
 - File hỏng/không phải EPUB báo lỗi tiếng Việt và không lưu.
+
+Đã đạt trên PC: cài Dexie, tạo đủ 4 bảng, thêm sách, chống trùng, lỗi tệp hỏng/rỗng/không phải EPUB, hủy chọn, danh sách, xóa có xác nhận; giữ dữ liệu sau khi tải lại trang. Còn chờ trên iPhone thật: chọn tệp từ Files (bộ chọn có làm mờ `.epub` không), thêm nhiều sách, vuốt tắt app rồi mở lại, xóa sách, thêm lại cùng tệp.
 
 ### Bước 5 — Mở sách đã lưu và nhớ trang
 

@@ -1,14 +1,40 @@
 <script setup>
-import { onBeforeUnmount, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import TranslateTrial from '../components/TranslateTrial.vue'
+import {
+  deleteBook,
+  importBookFile,
+  listBooks,
+  requestPersistentStorage,
+} from '../services/library.js'
 
 const emit = defineEmits(['open-book'])
 
-const fileInput = ref(null)
-const showNotice = ref(false)
-let noticeTimer
-
 const baseUrl = import.meta.env.BASE_URL
+
+const savedFileInput = ref(null)
+const trialFileInput = ref(null)
+
+const books = ref([])
+const loadingBooks = ref(true)
+const importing = ref(false)
+const deleting = ref(false)
+const pendingDelete = ref(null)
+const message = ref({ kind: 'info', text: '' })
+let messageTimer = null
+
+const IMPORT_ERROR_TEXT = {
+  NOT_EPUB: 'Tệp này không phải sách EPUB (cần tệp có đuôi .epub).',
+  EMPTY: 'Tệp này rỗng, không có nội dung.',
+  READ_FAILED: 'Không đọc được tệp. Hãy thử chọn lại.',
+  HASH_FAILED: 'Không kiểm tra được tệp này. Hãy thử lại.',
+  EPUB_INVALID: 'Tệp EPUB bị hỏng hoặc không đọc được, nên không thêm vào thư viện.',
+  EPUB_TIMEOUT: 'Kiểm tra tệp quá lâu. Tệp có thể bị hỏng. Hãy thử lại.',
+  UNSUPPORTED: 'Trình duyệt này thiếu bộ đọc EPUB nội bộ.',
+  NO_SPACE: 'Máy không còn đủ chỗ để lưu sách này.',
+  SAVE_FAILED: 'Không lưu được sách vào thư viện. Hãy thử lại.',
+  UNKNOWN: 'Có lỗi khi thêm sách. Hãy thử lại.',
+}
 
 const testBooks = [
   {
@@ -23,27 +49,119 @@ const testBooks = [
   },
 ]
 
-function openFilePicker() {
-  fileInput.value?.click()
+function showMessage(text, kind = 'info') {
+  message.value = { text, kind }
+  window.clearTimeout(messageTimer)
+  messageTimer = window.setTimeout(() => {
+    message.value = { kind: 'info', text: '' }
+  }, 8000)
 }
 
-function handleFileChange(event) {
+function importErrorText(result) {
+  return IMPORT_ERROR_TEXT[result?.code] || IMPORT_ERROR_TEXT.UNKNOWN
+}
+
+function formatSize(bytes) {
+  const value = Number(bytes) || 0
+  if (value < 1024) return `${value} byte`
+  if (value < 1024 * 1024) return `${Math.round(value / 1024)} KB`
+  return `${(value / (1024 * 1024)).toFixed(1).replace('.', ',')} MB`
+}
+
+function formatDate(timestamp) {
+  const date = new Date(Number(timestamp) || 0)
+  if (Number.isNaN(date.getTime())) return ''
+  return date.toLocaleDateString('vi-VN', { day: '2-digit', month: '2-digit', year: 'numeric' })
+}
+
+async function refreshBooks() {
+  try {
+    books.value = await listBooks()
+  } catch (error) {
+    console.error('Không đọc được thư viện:', error)
+    showMessage('Không đọc được thư viện trên máy này. Hãy tải lại app.', 'error')
+  } finally {
+    loadingBooks.value = false
+  }
+}
+
+function openSavedPicker() {
+  if (importing.value) return
+  savedFileInput.value?.click()
+}
+
+function openTrialPicker() {
+  trialFileInput.value?.click()
+}
+
+async function handleSavedFileChange(event) {
   const file = event.target.files?.[0]
   // Xóa lựa chọn cũ để lần sau chọn lại đúng tệp đó vẫn nhận sự kiện change.
+  event.target.value = ''
+  if (!file || importing.value) return
+
+  importing.value = true
+  showMessage(`Đang kiểm tra “${file.name}”…`, 'info')
+  try {
+    const result = await importBookFile(file)
+    if (result.ok) {
+      await refreshBooks()
+      showMessage(`Đã thêm “${result.book.title}” vào thư viện.`, 'success')
+    } else if (result.code === 'DUPLICATE') {
+      const title = result.book?.title || file.name
+      showMessage(`Sách này đã có trong thư viện: “${title}”. Không thêm bản trùng.`, 'info')
+    } else {
+      console.warn('Không thêm được sách:', result.code, result.cause)
+      showMessage(importErrorText(result), 'error')
+    }
+  } catch (error) {
+    console.error('Lỗi khi thêm sách:', error)
+    showMessage(IMPORT_ERROR_TEXT.UNKNOWN, 'error')
+  } finally {
+    importing.value = false
+  }
+}
+
+function handleTrialFileChange(event) {
+  const file = event.target.files?.[0]
   event.target.value = ''
   if (file) emit('open-book', file)
 }
 
-function handleAddBook() {
-  showNotice.value = true
-  window.clearTimeout(noticeTimer)
-  noticeTimer = window.setTimeout(() => {
-    showNotice.value = false
-  }, 5000)
+function askDelete(book) {
+  if (deleting.value) return
+  pendingDelete.value = book
 }
 
+function cancelDelete() {
+  if (deleting.value) return
+  pendingDelete.value = null
+}
+
+async function confirmDelete() {
+  const book = pendingDelete.value
+  if (!book || deleting.value) return
+  deleting.value = true
+  try {
+    await deleteBook(book.id)
+    pendingDelete.value = null
+    await refreshBooks()
+    showMessage(`Đã xóa “${book.title}” khỏi thư viện.`, 'success')
+  } catch (error) {
+    console.error('Không xóa được sách:', error)
+    showMessage('Không xóa được sách. Hãy thử lại.', 'error')
+  } finally {
+    deleting.value = false
+  }
+}
+
+onMounted(() => {
+  refreshBooks()
+  requestPersistentStorage()
+})
+
 onBeforeUnmount(() => {
-  window.clearTimeout(noticeTimer)
+  window.clearTimeout(messageTimer)
 })
 </script>
 
@@ -75,12 +193,48 @@ onBeforeUnmount(() => {
             <h1>Tủ Sách</h1>
           </div>
         </div>
-        <span class="preview-pill">Bước 3</span>
+        <span class="preview-pill">Bước 4</span>
       </div>
     </header>
 
     <main class="library">
-      <section class="empty-card" aria-labelledby="empty-title">
+      <input
+        ref="savedFileInput"
+        class="visually-hidden"
+        type="file"
+        accept=".epub,application/epub+zip,application/octet-stream"
+        tabindex="-1"
+        aria-hidden="true"
+        @change="handleSavedFileChange"
+      />
+      <input
+        ref="trialFileInput"
+        class="visually-hidden"
+        type="file"
+        accept=".epub,application/epub+zip,application/octet-stream"
+        tabindex="-1"
+        aria-hidden="true"
+        @change="handleTrialFileChange"
+      />
+
+      <Transition name="notice">
+        <p
+          v-if="message.text"
+          class="notice library-notice"
+          :class="`is-${message.kind}`"
+          role="status"
+        >
+          {{ message.text }}
+        </p>
+      </Transition>
+
+      <p v-if="loadingBooks" class="library-status" role="status">Đang mở thư viện…</p>
+
+      <section
+        v-else-if="books.length === 0"
+        class="empty-card"
+        aria-labelledby="empty-title"
+      >
         <div class="empty-art" aria-hidden="true">
           <svg viewBox="0 0 260 170" focusable="false">
             <circle cx="130" cy="78" r="66" fill="#dce9df" />
@@ -138,24 +292,19 @@ onBeforeUnmount(() => {
         </div>
 
         <p class="kicker">Đọc EPUB ngay trên máy này</p>
-        <h2 id="empty-title">Đọc thử một cuốn sách</h2>
+        <h2 id="empty-title">Thư viện của bạn đang trống</h2>
         <p class="empty-copy">
-          Chọn một tệp EPUB trong ứng dụng Files để mở toàn màn hình, lật trang và thử chọn chữ.
-          Ở Bước 2, sách chỉ được đọc tạm, chưa lưu vào thư viện và không gửi đi đâu cả.
+          Chọn tệp EPUB trong ứng dụng Files để thêm sách. Sách được lưu ngay trên máy này;
+          vuốt tắt app rồi mở lại vẫn còn đủ.
         </p>
 
-        <input
-          ref="fileInput"
-          class="visually-hidden"
-          type="file"
-          accept=".epub,application/epub+zip"
-          tabindex="-1"
-          aria-hidden="true"
-          @change="handleFileChange"
-        />
-
         <div class="library-actions">
-          <button class="primary-button" type="button" @click="openFilePicker">
+          <button
+            class="primary-button"
+            type="button"
+            :disabled="importing"
+            @click="openSavedPicker"
+          >
             <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false">
               <path
                 d="M10 4v12M4 10h12"
@@ -165,25 +314,86 @@ onBeforeUnmount(() => {
                 stroke-linecap="round"
               />
             </svg>
-            Đọc thử EPUB
+            {{ importing ? 'Đang kiểm tra…' : 'Thêm sách' }}
           </button>
-          <button class="text-button" type="button" @click="handleAddBook">
-            Thêm sách vào thư viện
+          <button class="text-button" type="button" @click="openTrialPicker">
+            Đọc thử không lưu
+          </button>
+        </div>
+      </section>
+
+      <section v-else class="book-library" aria-labelledby="books-title">
+        <div class="book-library-head">
+          <div>
+            <p class="kicker">Lưu trên máy này</p>
+            <h2 id="books-title">Sách của bạn ({{ books.length }})</h2>
+          </div>
+          <button
+            class="add-button"
+            type="button"
+            :disabled="importing"
+            @click="openSavedPicker"
+          >
+            <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+              <path
+                d="M10 4v12M4 10h12"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+              />
+            </svg>
+            {{ importing ? 'Đang kiểm tra…' : 'Thêm sách' }}
           </button>
         </div>
 
-        <Transition name="notice">
-          <p v-if="showNotice" class="notice" role="status">
-            Thư viện thật và nút “Thêm sách” sẽ hoạt động ở Bước 4. Hiện tại bạn hãy dùng “Đọc
-            thử EPUB”.
-          </p>
-        </Transition>
+        <ul class="book-list">
+          <li v-for="book in books" :key="book.id" class="book-item">
+            <span class="book-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" focusable="false">
+                <path
+                  d="M12 6.5C9.8 5 6.8 4.5 4 5v12.5c2.8-.5 5.8 0 8 1.5 2.2-1.5 5.2-2 8-1.5V5c-2.8-.5-5.8 0-8 1.5Z"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linejoin="round"
+                />
+                <path
+                  d="M12 6.5V19"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                />
+              </svg>
+            </span>
+            <div class="book-info">
+              <strong>{{ book.title }}</strong>
+              <small>
+                {{ book.author || 'Không rõ tác giả' }} • {{ formatSize(book.size) }} • Thêm ngày
+                {{ formatDate(book.addedAt) }}
+              </small>
+            </div>
+            <button
+              class="book-delete"
+              type="button"
+              :aria-label="`Xóa sách ${book.title}`"
+              @click="askDelete(book)"
+            >
+              Xóa
+            </button>
+          </li>
+        </ul>
+
+        <p class="book-library-note">
+          Mở sách đã lưu để đọc sẽ hoạt động ở Bước 5. Hiện chưa có sách nào được tải lên mạng.
+        </p>
       </section>
 
       <section class="test-books" aria-labelledby="test-books-title">
         <div class="test-books-heading">
           <p class="kicker">Tệp thử có sẵn</p>
-          <h2 id="test-books-title">Tải về Files rồi chọn để đọc thử</h2>
+          <h2 id="test-books-title">Tải về Files rồi thêm vào thư viện</h2>
         </div>
 
         <ul class="test-book-list">
@@ -217,8 +427,8 @@ onBeforeUnmount(() => {
         </ul>
 
         <p class="test-books-note">
-          Hai tệp này do dự án tự tạo, hoàn toàn vô hại. Sau khi tải về, bấm “Đọc thử EPUB” và
-          chọn tệp trong Files.
+          Hai tệp này do dự án tự tạo, hoàn toàn vô hại. Bấm “Thêm sách” để lưu vào thư viện,
+          hoặc “Đọc thử không lưu” để đọc tạm.
         </p>
       </section>
 
@@ -247,5 +457,43 @@ onBeforeUnmount(() => {
         Sách của bạn chỉ nằm trên thiết bị này, không được tải lên máy chủ.
       </p>
     </main>
+
+    <div
+      v-if="pendingDelete"
+      class="confirm-backdrop"
+      role="presentation"
+      @click.self="cancelDelete"
+    >
+      <div
+        class="confirm-card"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="confirm-title"
+      >
+        <h2 id="confirm-title" class="confirm-title">Xóa sách này?</h2>
+        <p class="confirm-text">
+          “{{ pendingDelete.title }}” sẽ bị xóa khỏi thư viện. Vị trí đọc, đánh dấu và ghi chú
+          của sách cũng bị xóa.
+        </p>
+        <div class="confirm-actions">
+          <button
+            class="confirm-cancel"
+            type="button"
+            :disabled="deleting"
+            @click="cancelDelete"
+          >
+            Hủy
+          </button>
+          <button
+            class="confirm-delete"
+            type="button"
+            :disabled="deleting"
+            @click="confirmDelete"
+          >
+            {{ deleting ? 'Đang xóa…' : 'Xóa sách' }}
+          </button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
