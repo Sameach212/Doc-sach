@@ -4,6 +4,14 @@
 
 import { db } from '../db/db.js'
 import { sha256Hex } from '../utils/sha256.js'
+import {
+  cleanQuote,
+  isAnnotationEmpty,
+  MAX_NOTE_LENGTH,
+  MAX_QUOTE_LENGTH,
+  normalizeAnnotationNote,
+  normalizeHighlightColor,
+} from '../utils/annotation.js'
 
 const EPUB_NAME_PATTERN = /\.epub$/i
 const OPEN_TIMEOUT_MS = 15000
@@ -32,25 +40,48 @@ function createAnnotationId() {
   return `note-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
 }
 
-const HIGHLIGHT_COLORS = ['yellow', 'green', 'blue', 'pink']
+function hasOwn(object, key) {
+  return Boolean(object) && Object.prototype.hasOwnProperty.call(object, key)
+}
 
-/** Tạo bản ghi annotation mới trong Dexie. Trả về bản ghi đã lưu. */
+function noteForStorage(value) {
+  const note = normalizeAnnotationNote(value)
+  if (note && note.length > MAX_NOTE_LENGTH) {
+    throw createLibraryError('NOTE_TOO_LONG')
+  }
+  return note
+}
+
+/**
+ * Tạo hoặc cập nhật bản ghi annotation theo (bookId, cfiRange).
+ * Trả về bản ghi đã lưu, hoặc null nếu sau khi cập nhật không còn màu/ghi chú.
+ */
 export async function addAnnotation(bookId, data) {
-  if (!bookId) throw new Error('MISSING_BOOK')
-  const cfiRange = String(data?.cfiRange || '')
+  if (!bookId) throw createLibraryError('MISSING_BOOK')
+  const cfiRange = String(data?.cfiRange || '').trim()
+  if (!cfiRange) throw createLibraryError('MISSING_CFI')
+
   // Tránh bản ghi trùng cùng CFI: cập nhật bản cũ thay vì thêm mới.
   const existingRows = await db.annotations.where('bookId').equals(bookId).toArray()
   const existing = existingRows.find((row) => row.cfiRange === cfiRange)
   if (existing) {
-    await updateAnnotation(existing.id, {
-      color: data?.color,
-      note: data?.note,
-      quote: data?.quote,
-      spineHref: data?.spineHref,
-    })
+    const patch = {}
+    if (hasOwn(data, 'color')) patch.color = normalizeHighlightColor(data.color)
+    if (hasOwn(data, 'note')) patch.note = noteForStorage(data.note)
+    if (hasOwn(data, 'quote')) patch.quote = cleanQuote(data.quote).slice(0, MAX_QUOTE_LENGTH)
+    if (hasOwn(data, 'spineHref')) patch.spineHref = String(data.spineHref || '')
+    if (Object.keys(patch).length > 0) await updateAnnotation(existing.id, patch)
     const refreshed = await db.annotations.get(existing.id)
-    return refreshed || { ...existing, ...data, updatedAt: Date.now() }
+    if (refreshed && isAnnotationEmpty(refreshed)) {
+      await db.annotations.delete(existing.id)
+      return null
+    }
+    return refreshed || { ...existing, ...patch, updatedAt: Date.now() }
   }
+
+  const color = normalizeHighlightColor(data?.color)
+  const note = noteForStorage(data?.note)
+  if (!color && !note) return null
 
   const now = Date.now()
   const record = {
@@ -58,9 +89,9 @@ export async function addAnnotation(bookId, data) {
     bookId,
     cfiRange,
     spineHref: String(data?.spineHref || ''),
-    quote: String(data?.quote || ''),
-    color: HIGHLIGHT_COLORS.includes(data?.color) ? data.color : 'yellow',
-    note: data?.note ? String(data.note) : null,
+    quote: cleanQuote(data?.quote).slice(0, MAX_QUOTE_LENGTH),
+    color,
+    note,
     createdAt: now,
     updatedAt: now,
   }
@@ -91,20 +122,20 @@ export async function listAnnotations(bookId) {
   )
 }
 
-/** Cập nhật một annotation (màu, ghi chú, thời gian). */
+/** Cập nhật một annotation (màu, ghi chú, thời gian). Màu null = không tô màu. */
 export async function updateAnnotation(id, patch) {
   if (!id) return false
   const changes = { updatedAt: Date.now() }
-  if (patch && Object.prototype.hasOwnProperty.call(patch, 'color')) {
-    changes.color = HIGHLIGHT_COLORS.includes(patch.color) ? patch.color : 'yellow'
+  if (hasOwn(patch, 'color')) {
+    changes.color = normalizeHighlightColor(patch.color)
   }
-  if (patch && Object.prototype.hasOwnProperty.call(patch, 'note')) {
-    changes.note = patch.note ? String(patch.note) : null
+  if (hasOwn(patch, 'note')) {
+    changes.note = noteForStorage(patch.note)
   }
-  if (patch && Object.prototype.hasOwnProperty.call(patch, 'quote')) {
-    changes.quote = String(patch.quote || '')
+  if (hasOwn(patch, 'quote')) {
+    changes.quote = cleanQuote(patch.quote).slice(0, MAX_QUOTE_LENGTH)
   }
-  if (patch && Object.prototype.hasOwnProperty.call(patch, 'spineHref')) {
+  if (hasOwn(patch, 'spineHref')) {
     changes.spineHref = String(patch.spineHref || '')
   }
   await db.annotations.update(id, changes)

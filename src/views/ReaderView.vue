@@ -20,6 +20,16 @@ import {
   saveFontIndex,
   saveTheme,
 } from '../services/settings.js'
+import {
+  cleanQuote,
+  formatAnnotationTime,
+  hasAnnotationNote,
+  HIGHLIGHT_COLOR_FILLS,
+  HIGHLIGHT_COLOR_LABELS,
+  MAX_NOTE_LENGTH,
+  normalizeAnnotationNote,
+  normalizeHighlightColor,
+} from '../utils/annotation.js'
 
 const props = defineProps({
   // Sách đang mở: { kind: 'trial', file, fileName } hoặc
@@ -50,15 +60,25 @@ const selected = ref(null)
 const actionNotice = ref('')
 const stageNotice = ref('')
 
-// Đánh dấu (Bước 7): danh sách annotation của sách đang đọc và đánh dấu đang chọn.
+// Đánh dấu & ghi chú (Bước 7, 8): danh sách annotation của sách đang đọc.
 const annotations = ref([])
 const activeHighlight = ref(null)
 const showColorPicker = ref(false)
-const HIGHLIGHT_COLORS = [
-  { name: 'yellow', label: 'Vàng', fill: '#FFE066' },
-  { name: 'green', label: 'Xanh lá', fill: '#A8E6A1' },
-  { name: 'blue', label: 'Xanh dương', fill: '#A5D8FF' },
-  { name: 'pink', label: 'Hồng', fill: '#FFC2D9' },
+const noteEditor = ref(null)
+const annotationsPanelOpen = ref(false)
+const annotationFilter = ref('all')
+const savingNote = ref(false)
+const annotationBusy = ref(false)
+const HIGHLIGHT_COLORS = ['yellow', 'green', 'blue', 'pink'].map((name) => ({
+  name,
+  label: HIGHLIGHT_COLOR_LABELS[name],
+  fill: HIGHLIGHT_COLOR_FILLS[name],
+}))
+
+const ANNOTATION_FILTERS = [
+  { value: 'all', label: 'Tất cả' },
+  { value: 'note', label: 'Có ghi chú' },
+  { value: 'color', label: 'Có màu' },
 ]
 
 // Cài đặt đọc (Bước 6): cỡ chữ và màu nền, nhớ trong localStorage.
@@ -98,6 +118,71 @@ const isDark = computed(() => theme.value === 'dark')
 const fontPercent = computed(() => fontSizePercent(fontIndex.value))
 const fontCanDecrease = computed(() => fontIndex.value > 0)
 const fontCanIncrease = computed(() => fontIndex.value < FONT_SCALES.length - 1)
+
+const activeAnnotation = computed(() => {
+  const cfiRange = activeHighlight.value?.cfiRange
+  if (!cfiRange) return null
+  return annotations.value.find((item) => item.cfiRange === cfiRange) || null
+})
+
+// Bản ghi dùng cho bảng thao tác đánh dấu (ưu tiên bản trong danh sách để cập nhật ngay).
+const panelAnnotation = computed(() => {
+  if (activeAnnotation.value) return activeAnnotation.value
+  if (!activeHighlight.value?.cfiRange) return null
+  return {
+    id: activeHighlight.value.id || null,
+    cfiRange: activeHighlight.value.cfiRange,
+    quote: activeHighlight.value.quote || '',
+    color: normalizeHighlightColor(activeHighlight.value.color),
+    note: null,
+    spineHref: '',
+    updatedAt: Date.now(),
+  }
+})
+
+const panelHasNote = computed(() => hasAnnotationNote(panelAnnotation.value?.note))
+const panelHasColor = computed(() => Boolean(normalizeHighlightColor(panelAnnotation.value?.color)))
+const panelTitle = computed(() => {
+  if (panelHasNote.value && panelHasColor.value) return 'Đánh dấu & ghi chú'
+  if (panelHasNote.value) return 'Ghi chú'
+  return 'Đánh dấu'
+})
+
+const isFooterCovered = computed(
+  () =>
+    Boolean(selected.value) ||
+    Boolean(activeHighlight.value) ||
+    Boolean(noteEditor.value) ||
+    annotationsPanelOpen.value,
+)
+
+const noteCount = computed(
+  () => annotations.value.filter((item) => hasAnnotationNote(item.note)).length,
+)
+const colorCount = computed(
+  () => annotations.value.filter((item) => Boolean(normalizeHighlightColor(item.color))).length,
+)
+
+const filteredAnnotations = computed(() => {
+  if (annotationFilter.value === 'note') {
+    return annotations.value.filter((item) => hasAnnotationNote(item.note))
+  }
+  if (annotationFilter.value === 'color') {
+    return annotations.value.filter((item) => Boolean(normalizeHighlightColor(item.color)))
+  }
+  return annotations.value
+})
+
+const filterCounts = computed(() => ({
+  all: annotations.value.length,
+  note: noteCount.value,
+  color: colorCount.value,
+}))
+
+function annotationColorFill(item) {
+  const color = normalizeHighlightColor(item?.color)
+  return color ? HIGHLIGHT_COLOR_FILLS[color] : ''
+}
 
 const pageLabel = computed(() => {
   const { page, total, index } = location.value
@@ -214,14 +299,91 @@ function findAnnotationByCfi(cfiRange) {
   return annotations.value.find((item) => item.cfiRange === cfiRange) || null
 }
 
+function hasOwn(object, key) {
+  return Boolean(object) && Object.prototype.hasOwnProperty.call(object, key)
+}
+
+function sortAnnotations(list) {
+  return list
+    .slice()
+    .sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0))
+}
+
+function replaceLocalAnnotation(record) {
+  const rest = annotations.value.filter((item) => item.cfiRange !== record.cfiRange)
+  annotations.value = sortAnnotations([record, ...rest])
+}
+
+function removeLocalAnnotation(cfiRange) {
+  annotations.value = annotations.value.filter((item) => item.cfiRange !== cfiRange)
+  engine?.removeAnnotation?.(cfiRange)
+  if (activeHighlight.value?.cfiRange === cfiRange) activeHighlight.value = null
+}
+
+/**
+ * Lưu thay đổi màu/ghi chú cho một annotation (hoặc tạo mới nếu chưa có).
+ * Nếu sau thay đổi không còn màu lẫn ghi chú thì xóa bản ghi và overlay.
+ */
+async function persistAnnotationChange(base, patch, existing = null) {
+  const current = existing || findAnnotationByCfi(base.cfiRange) || null
+  const hasPatch = (key) => hasOwn(patch, key)
+  const nextColor = hasPatch('color')
+    ? normalizeHighlightColor(patch.color)
+    : normalizeHighlightColor(current?.color ?? base?.color)
+  const nextNote = hasPatch('note')
+    ? normalizeAnnotationNote(patch.note)
+    : normalizeAnnotationNote(current?.note ?? base?.note)
+  const cfiRange = current?.cfiRange || base.cfiRange
+  const data = {
+    cfiRange,
+    spineHref: current?.spineHref ?? base?.spineHref ?? '',
+    quote: cleanQuote(current?.quote ?? base?.quote ?? ''),
+    color: nextColor,
+    note: nextNote,
+  }
+
+  if (!nextColor && !nextNote) {
+    if (current?.id) await deleteAnnotation(current.id)
+    removeLocalAnnotation(cfiRange)
+    return null
+  }
+
+  let record
+  if (isSavedBook.value && props.book?.id) {
+    record = await addAnnotation(props.book.id, data)
+    if (!record) {
+      removeLocalAnnotation(cfiRange)
+      return null
+    }
+  } else {
+    const now = Date.now()
+    record = {
+      id: current?.id || null,
+      bookId: null,
+      ...data,
+      createdAt: current?.createdAt || now,
+      updatedAt: now,
+    }
+  }
+  replaceLocalAnnotation(record)
+  engine?.upsertAnnotation?.({ ...record })
+  return record
+}
+
 function handleHighlightClick(payload) {
-  const cfiRange = payload?.cfiRange || payload?.data?.cfiRange || ''
+  const data = payload?.data || {}
+  const cfiRange = payload?.cfiRange || data.cfiRange || ''
   if (!cfiRange) return
   const found = findAnnotationByCfi(cfiRange)
+  const color = found ? found.color : normalizeHighlightColor(data.color)
+  const quote = found?.quote || data.quote || ''
+  if (!found && !color && data.hasNote !== 'yes') return
+  noteEditor.value = null
+  annotationsPanelOpen.value = false
   activeHighlight.value = {
     cfiRange,
-    color: found?.color || payload?.data?.color || 'yellow',
-    quote: found?.quote || payload?.data?.quote || '',
+    color: color || '',
+    quote,
     id: found?.id || null,
   }
   showColorPicker.value = false
@@ -230,116 +392,284 @@ function handleHighlightClick(payload) {
 }
 
 async function createHighlight(color) {
+  if (!selected.value || annotationBusy.value) return
+  const snapshot = selected.value
+  const normalizedColor = normalizeHighlightColor(color)
+  if (!normalizedColor) return
+
+  annotationBusy.value = true
+  try {
+    const existing = findAnnotationByCfi(snapshot.cfiRange)
+    if (existing) {
+      await persistAnnotationChange(existing, { color: normalizedColor }, existing)
+      dismissSelection()
+      return
+    }
+
+    // Nếu vùng chọn giao với đánh dấu cũ (không có ghi chú) thì xóa bản cũ trước,
+    // không tạo thêm. Bản có ghi chú được giữ nguyên để không mất chữ người dùng đã viết.
+    const overlapping = annotations.value.filter(
+      (item) =>
+        item.cfiRange !== snapshot.cfiRange &&
+        !hasAnnotationNote(item.note) &&
+        cfiRangesOverlap(item.cfiRange, snapshot.cfiRange),
+    )
+    for (const old of overlapping) {
+      if (old?.id) await deleteAnnotation(old.id)
+      removeLocalAnnotation(old.cfiRange)
+    }
+
+    await persistAnnotationChange(snapshot, { color: normalizedColor, note: null }, existing)
+    dismissSelection()
+  } catch (error) {
+    console.warn('Không lưu được đánh dấu:', error)
+    showStageNotice('Không lưu được đánh dấu. Hãy thử lại.')
+  } finally {
+    annotationBusy.value = false
+  }
+}
+
+async function changeAnnotationColor(color) {
+  const record = activeAnnotation.value || panelAnnotation.value
+  const normalizedColor = normalizeHighlightColor(color)
+  if (!record?.cfiRange || !normalizedColor || annotationBusy.value) return
+  annotationBusy.value = true
+  try {
+    await persistAnnotationChange(record, { color: normalizedColor }, activeAnnotation.value)
+  } catch (error) {
+    console.warn('Không cập nhật được màu đánh dấu:', error)
+    showStageNotice('Không cập nhật được màu đánh dấu. Hãy thử lại.')
+  } finally {
+    annotationBusy.value = false
+  }
+}
+
+// Bỏ màu nhưng giữ ghi chú (dùng trong bảng thao tác khi có cả màu lẫn ghi chú).
+async function clearAnnotationColor() {
+  const record = activeAnnotation.value || panelAnnotation.value
+  if (!record?.cfiRange || annotationBusy.value) return
+  annotationBusy.value = true
+  try {
+    const updated = await persistAnnotationChange(record, { color: null }, activeAnnotation.value)
+    if (updated) showStageNotice('Đã bỏ màu, ghi chú vẫn được giữ.')
+  } catch (error) {
+    console.warn('Không bỏ được màu đánh dấu:', error)
+    showStageNotice('Không bỏ được màu đánh dấu. Hãy thử lại.')
+  } finally {
+    annotationBusy.value = false
+  }
+}
+
+// Xóa ghi chú nhưng giữ màu (dùng trong bảng thao tác khi có cả màu lẫn ghi chú).
+async function clearAnnotationNote() {
+  const record = activeAnnotation.value || panelAnnotation.value
+  if (!record?.cfiRange || annotationBusy.value) return
+  annotationBusy.value = true
+  try {
+    const stillColor = Boolean(normalizeHighlightColor(record.color))
+    const updated = await persistAnnotationChange(
+      record,
+      { note: null },
+      activeAnnotation.value,
+    )
+    if (stillColor && updated) showStageNotice('Đã xóa ghi chú, màu đánh dấu vẫn được giữ.')
+    else showStageNotice('Đã xóa ghi chú.')
+  } catch (error) {
+    console.warn('Không xóa được ghi chú:', error)
+    showStageNotice('Không xóa được ghi chú. Hãy thử lại.')
+  } finally {
+    annotationBusy.value = false
+  }
+}
+
+async function deleteAnnotationRecord(target = null) {
+  const record = target || activeAnnotation.value || panelAnnotation.value
+  const cfiRange = record?.cfiRange || noteEditor.value?.cfiRange || activeHighlight.value?.cfiRange
+  if (!cfiRange || annotationBusy.value) return false
+  annotationBusy.value = true
+  try {
+    const current = findAnnotationByCfi(cfiRange)
+    if (current?.id) await deleteAnnotation(current.id)
+    removeLocalAnnotation(cfiRange)
+    if (noteEditor.value?.cfiRange === cfiRange) noteEditor.value = null
+    showStageNotice('Đã xóa đánh dấu & ghi chú.')
+    return true
+  } catch (error) {
+    console.warn('Không xóa được đánh dấu:', error)
+    showStageNotice('Không xóa được đánh dấu. Hãy thử lại.')
+    return false
+  } finally {
+    annotationBusy.value = false
+  }
+}
+
+// Tên cũ giữ lại cho các nút xóa nhanh trong bảng thao tác.
+function deleteHighlight() {
+  return deleteAnnotationRecord()
+}
+
+function openNoteFromSelection() {
   if (!selected.value) return
   const snapshot = selected.value
   const existing = findAnnotationByCfi(snapshot.cfiRange)
-  if (existing) {
-    await changeHighlightColor(existing, color)
-    dismissSelection()
+  noteEditor.value = {
+    returnTo: 'selection',
+    cfiRange: snapshot.cfiRange,
+    spineHref: existing?.spineHref || snapshot.spineHref || '',
+    quote: cleanQuote(existing?.quote || snapshot.quote),
+    note: existing?.note || '',
+    color: normalizeHighlightColor(existing?.color),
+    error: '',
+  }
+  showColorPicker.value = false
+  clearSelectionState()
+  engine?.clearNativeSelection()
+  hideStageNotice()
+}
+
+function openNoteEditorFor(record, returnTo = 'annotation') {
+  if (!record?.cfiRange) return
+  const found = findAnnotationByCfi(record.cfiRange) || record
+  noteEditor.value = {
+    returnTo,
+    cfiRange: found.cfiRange,
+    spineHref: found.spineHref || '',
+    quote: cleanQuote(found.quote || ''),
+    note: found.note || '',
+    color: normalizeHighlightColor(found.color),
+    error: '',
+  }
+  showColorPicker.value = false
+  if (returnTo === 'panel') {
+    annotationsPanelOpen.value = false
+    activeHighlight.value = null
+  }
+  hideStageNotice()
+}
+
+function closeNoteEditor() {
+  if (savingNote.value) return
+  const returnTo = noteEditor.value?.returnTo
+  noteEditor.value = null
+  if (returnTo === 'panel') annotationsPanelOpen.value = true
+}
+
+function setEditorColor(color) {
+  if (!noteEditor.value || savingNote.value) return
+  noteEditor.value.color = normalizeHighlightColor(color)
+  noteEditor.value.error = ''
+}
+
+async function saveNoteEditor() {
+  const editor = noteEditor.value
+  if (!editor || savingNote.value) return
+  const rawNote = String(editor.note ?? '')
+  if (rawNote.length > MAX_NOTE_LENGTH) {
+    editor.error = `Ghi chú quá dài (tối đa ${MAX_NOTE_LENGTH} ký tự). Hãy rút ngắn rồi lưu lại.`
     return
   }
 
-  // Nếu vùng chọn giao với đánh dấu cũ thì xóa bản cũ trước, không tạo thêm.
-  const overlapping = annotations.value.filter(
-    (item) => item.cfiRange !== snapshot.cfiRange && cfiRangesOverlap(item.cfiRange, snapshot.cfiRange),
-  )
-  for (const old of overlapping) {
-    if (old?.id) {
-      try {
-        await deleteAnnotation(old.id)
-      } catch (error) {
-        console.warn('Không xóa được đánh dấu cũ:', error)
-      }
-    }
-    annotations.value = annotations.value.filter((item) => item.cfiRange !== old.cfiRange)
-    engine?.removeHighlight?.(old.cfiRange)
+  const note = normalizeAnnotationNote(rawNote)
+  const color = normalizeHighlightColor(editor.color)
+  const existing = findAnnotationByCfi(editor.cfiRange)
+
+  if (!note && !color && !existing) {
+    // Bấm Lưu khi chưa nhập gì và chưa chọn màu: không tạo bản ghi rỗng.
+    noteEditor.value = null
+    activeHighlight.value = null
+    showStageNotice('Ghi chú trống nên không lưu.')
+    return
   }
 
-  if (isSavedBook.value && props.book?.id) {
-    try {
-      const record = await addAnnotation(props.book.id, {
-        cfiRange: snapshot.cfiRange,
-        spineHref: snapshot.spineHref,
-        quote: snapshot.quote,
-        color,
-        note: null,
-      })
-      annotations.value = [record, ...annotations.value]
-      engine?.addHighlight?.({
-        cfiRange: record.cfiRange,
-        quote: record.quote,
-        color: record.color,
-        note: record.note,
-        spineHref: record.spineHref,
-      })
-    } catch (error) {
-      console.warn('Không lưu được đánh dấu:', error)
-      showStageNotice('Không lưu được đánh dấu. Hãy thử lại.')
-      return
-    }
-  } else {
-    const temp = {
-      id: null,
-      bookId: null,
-      cfiRange: snapshot.cfiRange,
-      spineHref: snapshot.spineHref,
-      quote: snapshot.quote,
-      color,
+  savingNote.value = true
+  editor.error = ''
+  const returnTo = editor.returnTo
+  try {
+    const base = existing || {
+      cfiRange: editor.cfiRange,
+      spineHref: editor.spineHref,
+      quote: editor.quote,
+      color: null,
       note: null,
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
     }
-    annotations.value = [temp, ...annotations.value]
-    engine?.addHighlight?.({
-      cfiRange: temp.cfiRange,
-      quote: temp.quote,
-      color: temp.color,
-      note: temp.note,
-      spineHref: temp.spineHref,
-    })
+    const record = await persistAnnotationChange(base, { note, color }, existing)
+    if (noteEditor.value === editor) noteEditor.value = null
+    if (returnTo === 'selection') {
+      activeHighlight.value = null
+    } else if (returnTo === 'annotation') {
+      activeHighlight.value = record
+        ? { cfiRange: record.cfiRange, color: record.color || '', quote: record.quote, id: record.id }
+        : null
+    } else if (returnTo === 'panel') {
+      annotationsPanelOpen.value = true
+    }
+    if (record) {
+      showStageNotice(note ? 'Đã lưu ghi chú.' : 'Đã lưu đánh dấu.')
+    } else {
+      showStageNotice('Đã xóa ghi chú.')
+    }
+  } catch (error) {
+    console.warn('Không lưu được ghi chú:', error)
+    if (noteEditor.value === editor) {
+      editor.error =
+        error?.code === 'NOTE_TOO_LONG'
+          ? `Ghi chú quá dài (tối đa ${MAX_NOTE_LENGTH} ký tự). Hãy rút ngắn rồi lưu lại.`
+          : 'Không lưu được ghi chú. Hãy thử lại.'
+    }
+  } finally {
+    savingNote.value = false
   }
-
-  dismissSelection()
 }
 
-async function changeHighlightColor(target, color) {
-  const annotation =
-    typeof target === 'string'
-      ? findAnnotationByCfi(target)
-      : target || activeHighlight.value
-  if (!annotation?.cfiRange) return
-  const cfiRange = annotation.cfiRange
-  const record = findAnnotationByCfi(cfiRange)
-  if (record?.id) {
-    try {
-      await updateAnnotation(record.id, { color })
-      record.color = color
-      record.updatedAt = Date.now()
-    } catch (error) {
-      console.warn('Không cập nhật được màu đánh dấu:', error)
-    }
-  } else {
-    const local = annotations.value.find((item) => item.cfiRange === cfiRange)
-    if (local) local.color = color
-  }
-  engine?.updateHighlightColor?.(cfiRange, color)
-  if (activeHighlight.value?.cfiRange === cfiRange) activeHighlight.value.color = color
+function openAnnotationsPanel() {
+  if (!isReady.value || noteEditor.value) return
+  blurFooterFocus()
+  clearSelectionState()
+  activeHighlight.value = null
+  showColorPicker.value = false
+  annotationFilter.value = 'all'
+  annotationsPanelOpen.value = true
+  hideStageNotice()
+  engine?.clearNativeSelection()
 }
 
-async function deleteHighlight(cfiRangeArg) {
-  const cfiRange = cfiRangeArg || activeHighlight.value?.cfiRange
-  if (!cfiRange) return
-  const record = findAnnotationByCfi(cfiRange)
-  if (record?.id) {
-    try {
-      await deleteAnnotation(record.id)
-    } catch (error) {
-      console.warn('Không xóa được đánh dấu:', error)
-    }
+function closeAnnotationsPanel() {
+  if (savingNote.value) return
+  annotationsPanelOpen.value = false
+}
+
+// Bàn phím/Screen reader không giữ tiêu điểm trong thanh công cụ bị ẩn khi mở bảng.
+function blurFooterFocus() {
+  const active = document.activeElement
+  if (active && typeof active.closest === 'function' && active.closest('.reader-footer')) {
+    active.blur()
   }
-  annotations.value = annotations.value.filter((item) => item.cfiRange !== cfiRange)
-  engine?.removeHighlight?.(cfiRange)
-  if (activeHighlight.value?.cfiRange === cfiRange) activeHighlight.value = null
+}
+
+function editAnnotationFromList(record) {
+  if (!record || annotationBusy.value) return
+  openNoteEditorFor(record, 'panel')
+}
+
+async function jumpToAnnotation(record) {
+  if (!record?.cfiRange || !isReady.value || annotationBusy.value) return
+  hideStageNotice()
+  annotationsPanelOpen.value = false
+  noteEditor.value = null
+  activeHighlight.value = null
+  clearSelectionState()
+  engine?.clearNativeSelection()
+  try {
+    const ok = await engine?.goToAnnotation?.(record.cfiRange)
+    if (!ok) {
+      showStageNotice(
+        'Không nhảy được tới vị trí này. Đánh dấu vẫn được giữ trong danh sách.',
+      )
+    }
+  } catch (error) {
+    console.warn('Không nhảy được tới đánh dấu:', error)
+    showStageNotice('Không nhảy được tới vị trí này. Đánh dấu vẫn được giữ trong danh sách.')
+  }
 }
 
 function handleRelocated(nextLocation) {
@@ -360,6 +690,13 @@ function destroyEngine() {
 function resetReaderState() {
   hideStageNotice()
   clearSelectionState()
+  activeHighlight.value = null
+  showColorPicker.value = false
+  noteEditor.value = null
+  annotationsPanelOpen.value = false
+  annotations.value = []
+  annotationBusy.value = false
+  savingNote.value = false
   bookInfo.value = { title: '', author: '', language: '', sectionCount: 0 }
   location.value = {
     page: 1,
@@ -508,15 +845,15 @@ function dismissSelection() {
 }
 
 function handlePlaceholderAction(kind) {
-  if (!selected.value) return
-
-  if (kind === 'mark') {
-    actionNotice.value =
-      'Đánh dấu sẽ hoạt động ở Bước 7. Đoạn chữ và CFI ở trên vẫn được giữ nguyên để thử tiếp.'
-  } else if (kind === 'note') {
-    actionNotice.value =
-      'Ghi chú sẽ hoạt động ở Bước 8. Đoạn chữ và CFI ở trên vẫn được giữ nguyên để thử tiếp.'
-  } else if (kind === 'translate') {
+  if (kind === 'note') {
+    if (activeHighlight.value && !selected.value) {
+      openNoteEditorFor(panelAnnotation.value, 'annotation')
+    } else {
+      openNoteFromSelection()
+    }
+    return
+  }
+  if (kind === 'translate') {
     actionNotice.value = 'Dịch sẽ hoạt động ở Bước 10. Chưa có chữ nào được gửi đi.'
   }
 }
@@ -615,8 +952,8 @@ onBeforeUnmount(() => {
 
     <footer
       class="reader-footer"
-      :class="{ 'is-covered': Boolean(selected) }"
-      :aria-hidden="selected ? 'true' : undefined"
+      :class="{ 'is-covered': isFooterCovered }"
+      :aria-hidden="isFooterCovered ? 'true' : undefined"
     >
       <div class="reader-tools" role="group" aria-label="Cỡ chữ và màu nền">
         <button
@@ -672,6 +1009,31 @@ onBeforeUnmount(() => {
             />
           </svg>
           <span>{{ isDark ? 'Sáng' : 'Tối' }}</span>
+        </button>
+        <button
+          class="tool-button tool-annotations"
+          type="button"
+          :disabled="!isReady"
+          :aria-label="
+            annotations.length
+              ? `Đánh dấu và ghi chú (${annotations.length})`
+              : 'Đánh dấu và ghi chú'
+          "
+          @click="openAnnotationsPanel"
+        >
+          <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+            <path
+              d="M5.5 3.5h9a1 1 0 0 1 1 1v12l-5.5-3.4-5.5 3.4v-12a1 1 0 0 1 1-1Z"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linejoin="round"
+            />
+          </svg>
+          <span>Ghi chú</span>
+          <span v-if="annotations.length" class="tool-count" aria-hidden="true">
+            {{ annotations.length }}
+          </span>
         </button>
       </div>
 
@@ -756,7 +1118,7 @@ onBeforeUnmount(() => {
             >
               Đánh dấu
             </button>
-            <button class="selection-action" type="button" @click="handlePlaceholderAction('note')">
+            <button class="selection-action" type="button" @click="openNoteFromSelection">
               Ghi chú
             </button>
             <button
@@ -788,10 +1150,14 @@ onBeforeUnmount(() => {
     </Transition>
 
     <Transition name="sheet">
-      <section v-if="activeHighlight" class="selection-sheet" aria-label="Thao tác đánh dấu">
+      <section
+        v-if="activeHighlight && !noteEditor"
+        class="selection-sheet"
+        aria-label="Thao tác đánh dấu và ghi chú"
+      >
         <div class="selection-inner">
           <div class="selection-top">
-            <p class="selection-label">Đánh dấu</p>
+            <p class="selection-label">{{ panelTitle }}</p>
             <button
               class="selection-close"
               type="button"
@@ -810,7 +1176,9 @@ onBeforeUnmount(() => {
             </button>
           </div>
 
-          <blockquote class="selection-quote">{{ activeHighlight.quote || 'Đoạn đã đánh dấu' }}</blockquote>
+          <blockquote class="selection-quote">{{ panelAnnotation?.quote || 'Đoạn đã đánh dấu' }}</blockquote>
+
+          <p v-if="panelHasNote" class="note-preview">{{ panelAnnotation?.note }}</p>
 
           <div class="color-row" role="group" aria-label="Đổi màu đánh dấu">
             <button
@@ -818,28 +1186,259 @@ onBeforeUnmount(() => {
               :key="color.name"
               class="color-button"
               type="button"
-              :class="{ 'is-active': activeHighlight.color === color.name }"
+              :class="{ 'is-active': panelAnnotation?.color === color.name }"
               :style="{ background: color.fill }"
               :aria-label="'Đổi sang màu ' + color.label"
-              @click="changeHighlightColor(null, color.name)"
+              :aria-pressed="panelAnnotation?.color === color.name"
+              :disabled="annotationBusy"
+              @click="changeAnnotationColor(color.name)"
             ></button>
           </div>
 
-          <div class="selection-actions">
-            <button class="selection-action" type="button" @click="handlePlaceholderAction('note')">
-              Ghi chú
+          <div class="selection-actions selection-actions-wrap">
+            <button
+              class="selection-action"
+              type="button"
+              :disabled="annotationBusy"
+              @click="openNoteEditorFor(panelAnnotation, 'annotation')"
+            >
+              {{ panelHasNote ? 'Sửa ghi chú' : 'Thêm ghi chú' }}
             </button>
-            <button class="selection-action" type="button" @click="handlePlaceholderAction('translate')">
+            <button
+              v-if="panelHasNote"
+              class="selection-action"
+              type="button"
+              :disabled="annotationBusy"
+              @click="clearAnnotationNote"
+            >
+              Xóa ghi chú
+            </button>
+            <button
+              v-if="panelHasNote && panelHasColor"
+              class="selection-action"
+              type="button"
+              :disabled="annotationBusy"
+              @click="clearAnnotationColor"
+            >
+              Bỏ màu
+            </button>
+            <button
+              class="selection-action"
+              type="button"
+              :disabled="annotationBusy"
+              @click="handlePlaceholderAction('translate')"
+            >
               Dịch
             </button>
-            <button class="selection-action selection-action-danger" type="button" @click="deleteHighlight()">
-              Xóa
+            <button
+              class="selection-action selection-action-danger"
+              type="button"
+              :disabled="annotationBusy"
+              @click="deleteAnnotationRecord()"
+            >
+              Xóa hết
             </button>
           </div>
 
           <p v-if="actionNotice" class="selection-notice" role="status" aria-live="polite">
             {{ actionNotice }}
           </p>
+        </div>
+      </section>
+    </Transition>
+
+    <Transition name="sheet">
+      <section v-if="noteEditor" class="selection-sheet note-sheet" aria-label="Ghi chú">
+        <div class="selection-inner">
+          <div class="selection-top">
+            <p class="selection-label">Ghi chú</p>
+            <button
+              class="selection-close"
+              type="button"
+              aria-label="Đóng ghi chú"
+              :disabled="savingNote"
+              @click="closeNoteEditor"
+            >
+              <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+                <path
+                  d="m5.5 5.5 9 9m0-9-9 9"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                />
+              </svg>
+            </button>
+          </div>
+
+          <blockquote class="selection-quote">{{ noteEditor.quote || 'Đoạn đã chọn' }}</blockquote>
+
+          <label class="note-label" for="reader-note-input">Nội dung ghi chú</label>
+          <textarea
+            id="reader-note-input"
+            v-model="noteEditor.note"
+            class="note-input"
+            rows="3"
+            :maxlength="MAX_NOTE_LENGTH"
+            placeholder="Viết ghi chú của bạn…"
+            :disabled="savingNote"
+            enterkeyhint="newline"
+          ></textarea>
+          <p class="note-counter" aria-hidden="true">
+            {{ (noteEditor.note || '').length }}/{{ MAX_NOTE_LENGTH }}
+          </p>
+
+          <div class="color-row note-color-row" role="group" aria-label="Màu đánh dấu kèm ghi chú">
+            <button
+              v-for="color in HIGHLIGHT_COLORS"
+              :key="color.name"
+              class="color-button"
+              type="button"
+              :class="{ 'is-active': noteEditor.color === color.name }"
+              :style="{ background: color.fill }"
+              :aria-label="'Màu ' + color.label"
+              :aria-pressed="noteEditor.color === color.name"
+              :disabled="savingNote"
+              @click="setEditorColor(noteEditor.color === color.name ? null : color.name)"
+            ></button>
+            <button
+              v-if="noteEditor.color"
+              class="color-none"
+              type="button"
+              :disabled="savingNote"
+              @click="setEditorColor(null)"
+            >
+              Không màu
+            </button>
+          </div>
+
+          <p v-if="noteEditor.error" class="selection-notice" role="alert">
+            {{ noteEditor.error }}
+          </p>
+
+          <div class="note-actions">
+            <button
+              class="selection-action"
+              type="button"
+              :disabled="savingNote"
+              @click="closeNoteEditor"
+            >
+              Hủy
+            </button>
+            <button
+              class="selection-action selection-action-primary"
+              type="button"
+              :disabled="savingNote"
+              @click="saveNoteEditor"
+            >
+              {{ savingNote ? 'Đang lưu…' : 'Lưu ghi chú' }}
+            </button>
+          </div>
+        </div>
+      </section>
+    </Transition>
+
+    <Transition name="sheet">
+      <section
+        v-if="annotationsPanelOpen && !noteEditor"
+        class="selection-sheet annotations-sheet"
+        aria-label="Danh sách đánh dấu và ghi chú"
+      >
+        <div class="selection-inner annotations-inner">
+          <div class="selection-top">
+            <p class="selection-label">Đánh dấu &amp; ghi chú ({{ annotations.length }})</p>
+            <button
+              class="selection-close"
+              type="button"
+              aria-label="Đóng danh sách"
+              @click="closeAnnotationsPanel"
+            >
+              <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+                <path
+                  d="m5.5 5.5 9 9m0-9-9 9"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                />
+              </svg>
+            </button>
+          </div>
+
+          <div class="annotation-filters" role="group" aria-label="Lọc danh sách">
+            <button
+              v-for="filter in ANNOTATION_FILTERS"
+              :key="filter.value"
+              class="filter-chip"
+              type="button"
+              :class="{ 'is-active': annotationFilter === filter.value }"
+              :aria-pressed="annotationFilter === filter.value"
+              @click="annotationFilter = filter.value"
+            >
+              {{ filter.label }}
+              <span class="filter-count">{{ filterCounts[filter.value] }}</span>
+            </button>
+          </div>
+
+          <p v-if="filteredAnnotations.length === 0" class="annotation-empty">
+            <template v-if="annotations.length === 0">
+              Chưa có đánh dấu hay ghi chú nào. Chọn chữ trong sách rồi bấm “Đánh dấu” hoặc “Ghi
+              chú”.
+            </template>
+            <template v-else>Không có mục nào phù hợp với bộ lọc.</template>
+          </p>
+
+          <ul v-else class="annotation-list">
+            <li
+              v-for="item in filteredAnnotations"
+              :key="item.id || item.cfiRange"
+              class="annotation-item"
+            >
+              <button
+                class="annotation-jump"
+                type="button"
+                :disabled="annotationBusy"
+                @click="jumpToAnnotation(item)"
+              >
+                <span class="annotation-meta">
+                  <span
+                    v-if="normalizeHighlightColor(item.color)"
+                    class="annotation-color"
+                    :style="{ background: annotationColorFill(item) }"
+                    :aria-label="'Màu ' + HIGHLIGHT_COLOR_LABELS[item.color]"
+                    role="img"
+                  ></span>
+                  <span v-if="hasAnnotationNote(item.note)" class="annotation-tag">Ghi chú</span>
+                  <span class="annotation-time">
+                    {{ formatAnnotationTime(item.updatedAt || item.createdAt) }}
+                  </span>
+                </span>
+                <span class="annotation-quote">{{ item.quote || 'Đoạn đã đánh dấu' }}</span>
+                <span v-if="hasAnnotationNote(item.note)" class="annotation-note">
+                  {{ item.note }}
+                </span>
+                <span class="annotation-jump-hint">Chạm để tới trang này</span>
+              </button>
+              <div class="annotation-item-actions">
+                <button
+                  class="annotation-mini"
+                  type="button"
+                  :disabled="annotationBusy"
+                  @click="editAnnotationFromList(item)"
+                >
+                  {{ hasAnnotationNote(item.note) ? 'Sửa' : 'Ghi chú' }}
+                </button>
+                <button
+                  class="annotation-mini annotation-mini-danger"
+                  type="button"
+                  :disabled="annotationBusy"
+                  @click="deleteAnnotationRecord(item)"
+                >
+                  Xóa
+                </button>
+              </div>
+            </li>
+          </ul>
         </div>
       </section>
     </Transition>

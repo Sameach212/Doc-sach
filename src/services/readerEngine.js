@@ -6,29 +6,98 @@
 
 import { sanitizeChapterDocument } from '../utils/sanitizeChapter.js'
 import { isRangeInsideVisiblePage, normalizeQuote } from '../utils/selection.js'
+import {
+  isAnnotationEmpty,
+  MAX_CFI_LENGTH,
+  normalizeAnnotationNote,
+  normalizeHighlightColor,
+} from '../utils/annotation.js'
 
 const ALLOWED_SANDBOX = 'allow-same-origin'
 const OPEN_TIMEOUT_MS = 20000
 const DISPLAY_TIMEOUT_MS = 20000
+const JUMP_TIMEOUT_MS = 5000
 const SELECTION_DEBOUNCE_MS = 300
 const GESTURE_SETTLE_MS = 80
 // Safari trên iOS có thể không chạy event listener bên trong iframe sandbox
 // thiếu allow-scripts. Trang cha kiểm tra vùng chọn định kỳ để bù lại.
 const SELECTION_POLL_MS = 300
 const CFI_PATTERN = /^epubcfi\(.+\)$/
+const MAX_PARAGRAPH_TEXT_LENGTH = 8000
+const PARAGRAPH_SELECTOR =
+  'p, li, blockquote, dd, dt, h1, h2, h3, h4, h5, h6, pre, td, th, figcaption'
+const BLOCK_FALLBACK_SELECTOR = 'div, section, article, main'
+
+function normalizeBlockText(text) {
+  return String(text || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_PARAGRAPH_TEXT_LENGTH)
+}
+
+// Lấy đoạn văn chứa vùng chọn để dùng cho nút "Dịch cả đoạn" (Bước 10).
+function getParagraphTextForRange(range) {
+  if (!range) return ''
+  try {
+    const startNode = range.startContainer
+    let element = startNode?.nodeType === 1 ? startNode : startNode?.parentElement || null
+    if (!element) return ''
+    let block = element.closest?.(PARAGRAPH_SELECTOR) || null
+    if (!block) block = element.closest?.(BLOCK_FALLBACK_SELECTOR) || null
+    let text = block ? normalizeBlockText(block.textContent) : ''
+    if (!text || text.length < normalizeQuote(range.toString()).length) {
+      text = normalizeBlockText(
+        (block || element).textContent || range.commonAncestorContainer?.textContent || '',
+      )
+    }
+    return text || normalizeBlockText(range.toString())
+  } catch {
+    return ''
+  }
+}
 
 // Giao diện đọc (Bước 6): màu nền và màu chữ đi vào nội dung sách qua cơ chế
 // theme của epub.js, nên chương mới lật tới cũng đúng màu.
-const READER_THEMES = {
+// Lưu ý: epub.js 0.3.93 chèn CSS của mọi theme vào cùng một iframe và chỉ đổi
+// class trên <body>. Vì vậy mọi quy tắc phải gắn với body.light / body.dark;
+// nếu không, quy tắc của theme cũ sẽ đè lên theme mới khi đổi qua lại.
+const READER_THEME_PALETTES = {
   light: {
-    html: { 'background-color': '#fffdf8 !important' },
-    body: { 'background-color': '#fffdf8 !important', color: '#1f2a24 !important' },
-    a: { color: '#1f4d3a !important' },
+    page: '#fffdf8',
+    text: '#1f2a24',
+    link: '#1f4d3a',
   },
   dark: {
-    html: { 'background-color': '#1b1e1c !important' },
-    body: { 'background-color': '#1b1e1c !important', color: '#ded8cb !important' },
-    a: { color: '#9fd0b8 !important' },
+    page: '#1b1e1c',
+    text: '#ded8cb',
+    heading: '#f0eadd',
+    quote: '#c8c1b4',
+    quoteBorder: '#6fb294',
+    link: '#9fd0b8',
+  },
+}
+
+const READER_THEMES = {
+  light: {
+    'body.light': {
+      'background-color': `${READER_THEME_PALETTES.light.page} !important`,
+      color: `${READER_THEME_PALETTES.light.text} !important`,
+    },
+    'body.light a': { color: `${READER_THEME_PALETTES.light.link} !important` },
+  },
+  dark: {
+    'body.dark': {
+      'background-color': `${READER_THEME_PALETTES.dark.page} !important`,
+      color: `${READER_THEME_PALETTES.dark.text} !important`,
+    },
+    'body.dark h1, body.dark h2, body.dark h3, body.dark h4, body.dark h5, body.dark h6': {
+      color: `${READER_THEME_PALETTES.dark.heading} !important`,
+    },
+    'body.dark blockquote': {
+      color: `${READER_THEME_PALETTES.dark.quote} !important`,
+      'border-left-color': `${READER_THEME_PALETTES.dark.quoteBorder} !important`,
+    },
+    'body.dark a': { color: `${READER_THEME_PALETTES.dark.link} !important` },
   },
 }
 
@@ -50,7 +119,7 @@ function isPlausibleCfi(value) {
   return (
     typeof value === 'string' &&
     value.length > 0 &&
-    value.length <= 1000 &&
+    value.length <= MAX_CFI_LENGTH &&
     CFI_PATTERN.test(value)
   )
 }
@@ -98,9 +167,10 @@ export function createReaderEngine({ container, callbacks = {} } = {}) {
   let currentCfi = ''
   let currentTheme = 'light'
 
-  // Đánh dấu (Bước 7): danh sách annotation đang hiển thị và các CFI đã vẽ.
+  // Đánh dấu & ghi chú (Bước 7, 8): danh sách annotation đang hiển thị và các CFI đã vẽ.
   let loadedAnnotations = []
   const drawnHighlights = new Set()
+  let noteDecorateTimer = null
 
   let pollTimer = null
 
@@ -344,6 +414,7 @@ export function createReaderEngine({ container, callbacks = {} } = {}) {
 
         const snapshot = {
           quote,
+          paragraphText: getParagraphTextForRange(current.range),
           cfiRange,
           spineHref: view?.section?.href || '',
           sectionIndex: view?.section?.index ?? contents.sectionIndex ?? 0,
@@ -467,6 +538,32 @@ export function createReaderEngine({ container, callbacks = {} } = {}) {
     pollSelections()
   }
 
+  // Gắn đúng class theme cho <body> và tô nền <html> (epub.js chỉ đổi class,
+  // không đổi được màu nền thẻ html theo theme).
+  function paintThemeOnDocument(doc) {
+    if (!doc) return
+    const themeName = normalizeThemeName(currentTheme)
+    const palette = READER_THEME_PALETTES[themeName]
+    const body = doc.body
+    if (body) {
+      body.classList.remove('light', 'dark')
+      body.classList.add(themeName)
+    }
+    const root = doc.documentElement
+    if (root) root.style.setProperty('background-color', palette.page, 'important')
+  }
+
+  function applyThemeToViews() {
+    for (const view of getViews()) {
+      try {
+        const doc = view?.contents?.document || view?.iframe?.contentDocument
+        if (doc) paintThemeOnDocument(doc)
+      } catch {
+        // Bỏ qua iframe đã bị hủy.
+      }
+    }
+  }
+
   function handleContent(contents) {
     if (destroyed || !contents?.document) return
 
@@ -494,9 +591,11 @@ export function createReaderEngine({ container, callbacks = {} } = {}) {
     security.removedElements += stats.removedElements
     security.removedHandlers += stats.removedHandlers
     security.removedUrls += stats.removedUrls
+    paintThemeOnDocument(doc)
 
     const view = findViewForContents(contents)
     bindSelection(contents, view)
+    scheduleNoteDecoration()
 
     if (stats.removedElements > 0) {
       // Thẻ nhúng bị gỡ có thể làm đổi chiều cao cột chữ; nhờ epub.js đo lại.
@@ -541,6 +640,7 @@ export function createReaderEngine({ container, callbacks = {} } = {}) {
     const total = Number(displayed.total) || 1
 
     if (start.cfi) currentCfi = start.cfi
+    scheduleNoteDecoration()
 
     try {
       onRelocated?.({
@@ -603,7 +703,7 @@ export function createReaderEngine({ container, callbacks = {} } = {}) {
     })
   }
 
-  function displayWithGuard(targetRendition, target) {
+  function displayWithGuard(targetRendition, target, timeoutMs = DISPLAY_TIMEOUT_MS) {
     return new Promise((resolve, reject) => {
       let settled = false
       const handleError = (error) => {
@@ -611,7 +711,7 @@ export function createReaderEngine({ container, callbacks = {} } = {}) {
       }
       const timer = window.setTimeout(() => {
         finish(reject, createReaderError('EPUB_TIMEOUT'))
-      }, DISPLAY_TIMEOUT_MS)
+      }, timeoutMs)
 
       function finish(callback, value) {
         if (settled) return
@@ -648,6 +748,10 @@ export function createReaderEngine({ container, callbacks = {} } = {}) {
     currentCfi = ''
     loadedAnnotations = []
     drawnHighlights.clear()
+    if (noteDecorateTimer !== null) {
+      window.clearTimeout(noteDecorateTimer)
+      noteDecorateTimer = null
+    }
     stopSelectionPolling()
     stopObservingContainerSize()
     cleanupAllBindings()
@@ -843,6 +947,7 @@ export function createReaderEngine({ container, callbacks = {} } = {}) {
     currentTheme = normalized
     try {
       rendition.themes.select(normalized)
+      applyThemeToViews()
       refreshHighlights()
       return true
     } catch (error) {
@@ -896,6 +1001,23 @@ export function createReaderEngine({ container, callbacks = {} } = {}) {
     pink: '#FFC2D9',
   }
 
+  const NOTE_UNDERLINE_COLORS = {
+    light: {
+      none: '#2f6b52',
+      yellow: '#9a6b00',
+      green: '#237a3b',
+      blue: '#1b62a8',
+      pink: '#a63a68',
+    },
+    dark: {
+      none: '#9fd0b8',
+      yellow: '#ffd95a',
+      green: '#82d38a',
+      blue: '#86c5ff',
+      pink: '#ff9fc4',
+    },
+  }
+
   function highlightStyles(color) {
     const fill = HIGHLIGHT_FILL[color] || HIGHLIGHT_FILL.yellow
     const isDark = currentTheme === 'dark'
@@ -906,25 +1028,162 @@ export function createReaderEngine({ container, callbacks = {} } = {}) {
     }
   }
 
+  function noteStrokeColor(color) {
+    const palette = NOTE_UNDERLINE_COLORS[currentTheme === 'dark' ? 'dark' : 'light']
+    return palette[color] || palette.none
+  }
+
+  // epub.js 0.3.93 vẽ chú thích trong một <svg> nằm trên iframe (trong phần tử view).
+  // Khi đổi bố cục/xoay máy, thư viện gọi Pane.render() lúc view đang ẩn nên
+  // iframe.scrollWidth/scrollHeight = 0 và <svg> bị co về 0×0, làm highlight biến mất.
+  // Đặt lại vị trí/kích thước <svg> theo đúng khung iframe đang hiển thị.
+  function syncAnnotationPanes() {
+    if (destroyed) return
+    for (const view of getViews()) {
+      try {
+        const host = view?.element
+        const iframe = view?.iframe || host?.querySelector?.('iframe')
+        if (!host || !iframe) continue
+        const svg = host.querySelector(':scope > svg')
+        if (!svg) continue
+        const hostRect = host.getBoundingClientRect()
+        const iframeRect = iframe.getBoundingClientRect()
+        if (iframeRect.width <= 0 || iframeRect.height <= 0) continue
+        const width = Math.max(iframe.scrollWidth || 0, Math.round(iframeRect.width))
+        const height = Math.max(iframe.scrollHeight || 0, Math.round(iframeRect.height))
+        svg.style.setProperty('top', `${Math.round(iframeRect.top - hostRect.top)}px`, 'important')
+        svg.style.setProperty('left', `${Math.round(iframeRect.left - hostRect.left)}px`, 'important')
+        svg.style.setProperty('height', `${height}px`, 'important')
+        svg.style.setProperty('width', `${width}px`, 'important')
+      } catch {
+        // Không ảnh hưởng nội dung đang đọc.
+      }
+    }
+  }
+
+  // Ghi chú: gạch chân SVG do epub.js vẽ dưới dạng <g class="epubjs-note"> nằm trong
+  // phần tử của view (trang cha, không phải trong iframe). Tô lại nét theo màu/màu nền
+  // và thêm một chấm nhỏ ở cuối dòng cuối để dễ nhận ra ghi chú.
+  function decorateNoteMarks() {
+    if (destroyed) return
+    syncAnnotationPanes()
+    for (const view of getViews()) {
+      const host = view?.element
+      if (!host) continue
+      let marks = []
+      try {
+        marks = Array.from(host.querySelectorAll('g.epubjs-note'))
+      } catch {
+        continue
+      }
+      for (const mark of marks) {
+        const ownerDoc = mark.ownerDocument
+        if (!ownerDoc) continue
+        const color = normalizeHighlightColor(mark.dataset?.color) || 'none'
+        const stroke = noteStrokeColor(color)
+        const isNoteOnly = color === 'none'
+        const lines = Array.from(mark.querySelectorAll('line'))
+        for (const line of lines) {
+          line.style.stroke = stroke
+          line.style.strokeWidth = '2'
+          line.style.strokeDasharray = isNoteOnly ? '5 3' : 'none'
+          line.setAttribute('stroke-linecap', 'round')
+        }
+        try {
+          for (const oldDot of Array.from(mark.querySelectorAll('circle.epubjs-note-dot'))) {
+            oldDot.remove()
+          }
+          const lastLine = lines[lines.length - 1]
+          if (lastLine) {
+            const x2 = Number(lastLine.getAttribute('x2'))
+            const y = Number(lastLine.getAttribute('y1'))
+            if (Number.isFinite(x2) && Number.isFinite(y)) {
+              const dot = ownerDoc.createElementNS('http://www.w3.org/2000/svg', 'circle')
+              dot.setAttribute('class', 'epubjs-note-dot')
+              dot.setAttribute('cx', String(x2))
+              dot.setAttribute('cy', String(y - 2.6))
+              dot.setAttribute('r', '2.4')
+              dot.setAttribute('fill', stroke)
+              mark.appendChild(dot)
+            }
+          }
+        } catch {
+          // Thiếu chấm nhỏ không làm mất gạch chân.
+        }
+      }
+    }
+  }
+
+  function scheduleNoteDecoration() {
+    if (destroyed) return
+    if (noteDecorateTimer !== null) window.clearTimeout(noteDecorateTimer)
+    noteDecorateTimer = window.setTimeout(() => {
+      noteDecorateTimer = null
+      decorateNoteMarks()
+    }, 60)
+  }
+
+  function removeDrawnAnnotation(cfiRange) {
+    for (const type of ['highlight', 'underline']) {
+      try {
+        rendition?.annotations?.remove(cfiRange, type)
+      } catch {
+        // Bỏ qua.
+      }
+    }
+    drawnHighlights.delete(cfiRange)
+  }
+
+  // Kiểm tra CFI vừa đúng cú pháp vừa trỏ tới một chương có thật trong sách.
+  // epub.js 0.3.93 có thể treo lời hứa display() hoặc ném lỗi khi CFI hỏng,
+  // nên phải kiểm tra trước khi vẽ hoặc nhảy tới.
+  function isCfiInBook(cfiRange) {
+    if (!isPlausibleCfi(cfiRange)) return false
+    const CFI = window.ePub?.CFI
+    if (typeof CFI !== 'function' || !book?.spine) return false
+    try {
+      const parsed = new CFI(cfiRange)
+      if (!Number.isInteger(parsed.spinePos) || parsed.spinePos < 0) return false
+      return Boolean(book.spine.get(parsed.spinePos))
+    } catch {
+      return false
+    }
+  }
+
   function drawHighlight(item) {
     if (destroyed || !rendition || !ready) return
-    if (!item || typeof item.cfiRange !== 'string' || !isPlausibleCfi(item.cfiRange)) return
+    if (!item || typeof item.cfiRange !== 'string' || !isCfiInBook(item.cfiRange)) return
     if (drawnHighlights.has(item.cfiRange)) return
+    const color = normalizeHighlightColor(item.color)
+    const note = normalizeAnnotationNote(item.note)
+    if (!color && !note) return
+    const data = {
+      cfiRange: item.cfiRange,
+      quote: item.quote || '',
+      color: color || '',
+      hasNote: note ? 'yes' : 'no',
+      spineHref: item.spineHref || '',
+    }
     try {
-      rendition.annotations.highlight(
-        item.cfiRange,
-        {
-          cfiRange: item.cfiRange,
-          quote: item.quote || '',
-          color: item.color || 'yellow',
-          note: item.note || null,
-          spineHref: item.spineHref || '',
-        },
-        null,
-        'epubjs-hl',
-        highlightStyles(item.color || 'yellow'),
-      )
+      if (color) {
+        rendition.annotations.highlight(
+          item.cfiRange,
+          data,
+          null,
+          'epubjs-hl',
+          highlightStyles(color),
+        )
+      }
+      if (note) {
+        // Trộn màu "normal" để nét gạch chân luôn rõ trên cả nền sáng lẫn nền tối.
+        rendition.annotations.underline(item.cfiRange, data, null, 'epubjs-note', {
+          stroke: noteStrokeColor(color || 'none'),
+          'stroke-opacity': '1',
+          'mix-blend-mode': 'normal',
+        })
+      }
       drawnHighlights.add(item.cfiRange)
+      scheduleNoteDecoration()
     } catch (error) {
       console.warn('Không vẽ được đánh dấu:', error)
     }
@@ -934,49 +1193,52 @@ export function createReaderEngine({ container, callbacks = {} } = {}) {
     loadedAnnotations = Array.isArray(list) ? list.slice() : []
     if (destroyed || !ready || !rendition) return
     for (const item of loadedAnnotations) drawHighlight(item)
+    scheduleNoteDecoration()
   }
 
-  function addHighlight(item) {
+  // Thêm mới hoặc thay thế annotation cùng CFI (màu + ghi chú), rồi vẽ lại đúng một lần.
+  function upsertAnnotation(item) {
     if (!item || typeof item.cfiRange !== 'string' || !item.cfiRange) return false
     const index = loadedAnnotations.findIndex((entry) => entry.cfiRange === item.cfiRange)
     if (index >= 0) loadedAnnotations[index] = { ...loadedAnnotations[index], ...item }
-    else loadedAnnotations.push(item)
-    if (!destroyed && ready) drawHighlight(item)
+    else loadedAnnotations.push({ ...item })
+    const updated = loadedAnnotations.find((entry) => entry.cfiRange === item.cfiRange)
+    if (!updated || isAnnotationEmpty(updated)) {
+      return removeAnnotation(item.cfiRange)
+    }
+    if (!destroyed && ready && rendition) {
+      removeDrawnAnnotation(item.cfiRange)
+      drawHighlight(updated)
+    }
     return true
   }
 
+  function removeAnnotation(cfiRange) {
+    if (!cfiRange) return false
+    if (!destroyed) removeDrawnAnnotation(cfiRange)
+    loadedAnnotations = loadedAnnotations.filter((entry) => entry.cfiRange !== cfiRange)
+    scheduleNoteDecoration()
+    return true
+  }
+
+  // Tên cũ giữ lại cho tương thích; từ Bước 8 dùng upsertAnnotation/removeAnnotation.
+  function addHighlight(item) {
+    return upsertAnnotation(item)
+  }
+
   function updateHighlightColor(cfiRange, color) {
-    if (!cfiRange) return
-    try {
-      rendition?.annotations?.remove(cfiRange, 'highlight')
-    } catch {
-      // Bỏ qua.
-    }
-    drawnHighlights.delete(cfiRange)
     const item = loadedAnnotations.find((entry) => entry.cfiRange === cfiRange)
-    if (item) item.color = color
-    const toDraw = item || { cfiRange, color, quote: '' }
-    if (!destroyed && ready) drawHighlight(toDraw)
+    if (!item) return false
+    return upsertAnnotation({ ...item, color })
   }
 
   function removeHighlight(cfiRange) {
-    if (!cfiRange) return
-    try {
-      rendition?.annotations?.remove(cfiRange, 'highlight')
-    } catch {
-      // Bỏ qua.
-    }
-    drawnHighlights.delete(cfiRange)
-    loadedAnnotations = loadedAnnotations.filter((entry) => entry.cfiRange !== cfiRange)
+    return removeAnnotation(cfiRange)
   }
 
   function clearHighlights() {
-    for (const cfiRange of Array.from(drawnHighlights)) {
-      try {
-        rendition?.annotations?.remove(cfiRange, 'highlight')
-      } catch {
-        // Bỏ qua.
-      }
+    if (!destroyed) {
+      for (const cfiRange of Array.from(drawnHighlights)) removeDrawnAnnotation(cfiRange)
     }
     drawnHighlights.clear()
     loadedAnnotations = []
@@ -984,21 +1246,37 @@ export function createReaderEngine({ container, callbacks = {} } = {}) {
 
   function refreshHighlights() {
     if (destroyed || !ready || !rendition) return
-    for (const cfiRange of Array.from(drawnHighlights)) {
-      try {
-        rendition.annotations.remove(cfiRange, 'highlight')
-      } catch {
-        // Bỏ qua.
-      }
-    }
+    for (const cfiRange of Array.from(drawnHighlights)) removeDrawnAnnotation(cfiRange)
     drawnHighlights.clear()
     for (const item of loadedAnnotations) drawHighlight(item)
+    syncAnnotationPanes()
+    scheduleNoteDecoration()
+  }
+
+  // Nhảy tới đúng vị trí đã đánh dấu; CFI hỏng/không còn dùng được trả về false.
+  async function goToAnnotation(cfiRange) {
+    if (destroyed || !ready || !rendition) return false
+    if (!isCfiInBook(cfiRange)) return false
+    try {
+      await displayWithGuard(rendition, cfiRange, JUMP_TIMEOUT_MS)
+      if (destroyed) return false
+      scheduleLocationRefresh()
+      scheduleNoteDecoration()
+      return true
+    } catch (error) {
+      if (!destroyed) console.warn('Không nhảy được tới đánh dấu:', error)
+      return false
+    }
   }
 
   function destroy() {
     if (destroyed) return
     destroyed = true
     ready = false
+    if (noteDecorateTimer !== null) {
+      window.clearTimeout(noteDecorateTimer)
+      noteDecorateTimer = null
+    }
     stopSelectionPolling()
     cleanupAllBindings()
     // Nếu đang mở dở, open() sẽ tự dọn trong finally sau khi tác vụ nền kết thúc.
@@ -1020,11 +1298,14 @@ export function createReaderEngine({ container, callbacks = {} } = {}) {
     setTheme,
     setFontSize,
     loadAnnotations,
+    upsertAnnotation,
+    removeAnnotation,
     addHighlight,
     updateHighlightColor,
     removeHighlight,
     refreshHighlights,
     clearHighlights,
+    goToAnnotation,
     clearNativeSelection,
     destroy,
     getSecurityReport,

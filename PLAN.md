@@ -445,7 +445,7 @@ Làm: thanh chọn chữ thật; chọn màu; lưu Dexie; vẽ/xóa overlay; ch�
 
 Đạt khi: highlight nhiều màu ở nhiều trang; lật đi lật lại không mất, không trùng; đổi cỡ chữ, tắt/mở app vẫn đúng chỗ; chạm đúng highlight mở đúng thao tác; đọc rõ ở cả nền tối; chọn xuyên trang bị từ chối an toàn.
 
-### Bước 8 — Ghi chú cho từ, câu, đoạn
+### Bước 8 — Ghi chú cho từ, câu, đoạn (ĐÃ XONG TRÊN PC — CHỜ THỬ TRÊN IPHONE)
 
 Làm: bảng nhập ghi chú; gạch chân/dấu; bảng “Đánh dấu & ghi chú”; sửa/xóa; nhảy tới vị trí; sửa/xóa không để lại overlay mồ côi.
 
@@ -460,6 +460,18 @@ Tiêu chí tự kiểm tra (bổ sung 28/12/2026):
 - Thử lỗi: bấm lưu/xóa liên tiếp nhanh không tạo bản trùng; lưu ghi chú rỗng coi như xóa ghi chú; ghi chú siêu dài bị giới hạn an toàn; annotation hỏng CFI không làm sập và vẫn hiện trong danh sách kèm báo không nhảy được.
 - Chụp màn hình sáng/tối ở 390×844, kiểm tra không tràn ngang, không che nút, chữ đọc rõ.
 - Chạy lại các bài kiểm tra Bước 2–7 (chặn script, chọn chữ, lưu vị trí, cỡ chữ/màu, highlight).
+
+Kết quả đã làm (28/12/2026):
+
+- `src/utils/annotation.js`: hằng số 4 màu highlight, nhãn màu, giới hạn ghi chú 4000 ký tự / trích đoạn 10000 ký tự / CFI 1000 ký tự; hàm chuẩn hóa màu, ghi chú, kiểm tra rỗng, định dạng thời gian.
+- `src/services/library.js`: `addAnnotation` nhận `color` (hoặc `null`) và `note`; cùng `bookId + cfiRange` thì cập nhật bản cũ; màu và ghi chú đều rỗng thì xóa bản ghi; `updateAnnotation` sửa riêng màu/ghi chú (không xóa nhầm phần còn lại); `listAnnotations` trả bản mới nhất trước.
+- `src/services/readerEngine.js`: ghi chú không màu vẽ gạch chân nét đứt + dấu chấm cuối đoạn, có màu vừa highlight vừa gạch chân liền; `loadAnnotations`, `upsertAnnotation`, `removeAnnotation`, `goToAnnotation`; `syncAnnotationPanes` giữ lớp SVG phủ đúng kích thước iframe sau khi đổi cỡ chữ/theme; `isCfiInBook` kiểm tra CFI trước khi vẽ/nhảy nên CFI hỏng không làm treo; màu gạch chân dịu theo sáng/tối; theme gắn `body.light`/`body.dark` nên đổi qua lại không bị theme cũ đè.
+- `src/utils/cfi.js`: dùng lại `parseCfiRange`/`cfiRangesOverlap` khi tạo highlight mới.
+- `src/views/ReaderView.vue`: thanh chọn chữ thêm “Ghi chú” (bảng nhập nguyên văn đoạn chọn, đếm ký tự, chọn màu, lưu/hủy); bảng “Thao tác đánh dấu và ghi chú” khi chạm chữ đã đánh dấu (sửa ghi chú, xóa ghi chú giữ màu, bỏ màu giữ ghi chú, xóa hết, nút Dịch chờ Bước 10); nút “Ghi chú” trên thanh công cụ mở danh sách (lọc tất cả / có ghi chú / có màu, hiện thời gian, màu, trích đoạn, nội dung ghi chú, chạm để nhảy tới trang, Sửa/Xóa); “Đọc thử không lưu” chỉ giữ trong bộ nhớ.
+- `src/styles/main.css`: CSS cho bảng ghi chú, danh sách, nút lọc, nút màu, giao diện tối; thanh công cụ 5 mục vừa một hàng ở 390px.
+- Kiểm tra trên PC (Chromium, dev 390×844, thao tác qua nút như người dùng): chọn từ, câu, cả đoạn (277 ký tự, 7 dòng) → bảng nhập hiện đúng nguyên văn; lưu ghi chú tiếng Việt/emoji/xuống dòng/ngoặc kép/HTML → Dexie đúng, hiển thị văn bản thuần (không tạo thẻ, không chạy `onerror`); ghi chú không màu có gạch chân nét đứt + chấm, thêm màu → highlight + gạch chân liền; sửa ghi chú giữ nguyên `id`, một bản ghi; lưu rỗng với ghi chú không màu thì xóa cả bản ghi, với highlight thì giữ màu; “Bỏ màu” giữ ghi chú; “Xóa ghi chú” giữ màu; “Xóa hết” xóa cả hai không còn overlay; ghi chú quá 4000 ký tự báo lỗi và không lưu; bấm màu/xóa liên tiếp nhanh không nhân đôi; danh sách lọc đúng, chạm nhảy đúng trang, CFI hỏng báo “Không nhảy được…” trong ~50ms và vẫn giữ trong danh sách; lật trang, đổi cỡ chữ 115%/130%, đổi sáng/tối nhiều lần, đổi chương, tải lại trang rồi mở lại: 3 đánh dấu còn đúng chỗ, không trùng, màu đúng theo theme; “Đọc thử không lưu” tạo/sửa/xóa chỉ trong bộ nhớ, Dexie không đổi; ảnh chụp sáng/tối 390×844 không tràn ngang, không che nút. Chạy lại kiểm tra Bước 2–7 đạt: iframe chỉ `sandbox="allow-same-origin"`, EPUB thử script không có dấu hiệu chạy, chọn chữ trong sách chạy, chọn xuyên trang bị từ chối, vị trí đọc/cỡ chữ/theme còn sau tải lại.
+- Hạn chế: WebKit chưa có trên máy nên chưa chạy; chưa thử trên iPhone thật (chạm ghi chú/highlight trong iframe sandbox, bảng nhập khi bàn phím ảo mở); xác nhận trước khi xóa đánh dấu và nút ≥ 44px sẽ làm ở Bước 12.
+- Chưa thử trên iPhone thật: tạo/sửa/xóa ghi chú, chạm chữ có ghi chú, danh sách và nhảy tới vị trí, chế độ tối.
 
 ### Bước 9 — Xuất và nhập JSON
 
