@@ -1,8 +1,8 @@
 # PLAN — Web app đọc EPUB cá nhân trên iPhone
 
 - **Phiên bản kế hoạch:** v3 (đã bổ sung dịch theo câu dưới 500 byte, xuất/nhập JSON, kiểm tra chọn chữ iframe và chặn script).
-- **Cập nhật:** 26/12/2026.
-- **Trạng thái:** Đã hoàn thành Bước 1 (khung Vue 3 + Vite, giao diện Thư viện tạm, manifest + icon + thẻ iOS, GitHub Actions deploy GitHub Pages); người dùng đã xác nhận Action xanh và app cài trên iPhone chạy được. Đã hoàn thành Bước 2: người dùng xác nhận chọn chữ trên iPhone thật đã chạy và tệp thử script không chạy script. Safari iPhone không chạy event listener trong iframe sandbox thiếu `allow-scripts`, nên trang cha kiểm tra vùng chọn định kỳ (`iframe.contentWindow.getSelection()`, 300ms khi màn hình đọc đang mở); sandbox và phần chặn script giữ nguyên, dòng chẩn đoán tạm đã bỏ. Đã làm Bước 3 trên PC: ô “Dịch thử” với Google (không chính thức) và MyMemory, chia câu dưới 500 byte, hiện nguồn/thời gian/lỗi; đã đẩy lên `main` (commit d092718), **chờ người dùng báo kết quả trên iPhone thật** để chốt nguồn dịch. Đã hoàn thành Bước 4: người dùng xác nhận trên iPhone thật đạt hết (thêm nhiều sách từ Files, thêm lại báo trùng, tắt hẳn app mở lại vẫn còn, xóa đúng); Dexie (`tu-sach` với 4 bảng), kiểm tra bằng epub.js, SHA-256 chống trùng, lưu Blob, danh sách, xóa có xác nhận, xin giữ dữ liệu lâu dài. Đã hoàn thành Bước 5: người dùng xác nhận trên iPhone thật đạt hết (mở sách đã lưu, nhớ vị trí đọc, tắt mở app, hai sách nhớ riêng). Đã hoàn thành Bước 6: người dùng xác nhận trên iPhone thật đạt hết (nút nhỏ/lớn chữ 5 mức 90–150%, nút sáng/tối, lưu vào localStorage `fontScale`/`theme`, màu nền và cỡ chữ đi vào nội dung sách qua theme của epub.js kể cả chương mới, đổi cỡ chữ giữ đoạn đang đọc). Đã xong Bước 7 (người dùng xác nhận trên iPhone): đánh dấu câu/đoạn nhiều màu, lưu Dexie, vẽ/xóa overlay, chạm highlight mở bảng đổi màu/xóa; đã sửa lỗi chồng màu, lệch highlight khi đổi cỡ chữ/xoay máy, màu dịu theo sáng/tối; commit `9aad6f8` đã đẩy lên `main`.
+- **Cập nhật:** 28/12/2026.
+- **Trạng thái:** Ngày 28/12/2026 người dùng yêu cầu tự làm tiếp các Bước 8–12, không hỏi lại và không chờ người dùng kiểm tra trên iPhone sau từng bước; các bước vẫn được kiểm thử trên PC (Chrome, khung nhìn 390×844, thao tác như người dùng) và WebKit nếu có, còn mục “thử trên iPhone thật” do người dùng tự kiểm tra sau. Bản gốc trước khi bắt đầu được đánh dấu bằng thẻ git `truoc-tu-dong`. Đã hoàn thành Bước 1 (khung Vue 3 + Vite, giao diện Thư viện tạm, manifest + icon + thẻ iOS, GitHub Actions deploy GitHub Pages); người dùng đã xác nhận Action xanh và app cài trên iPhone chạy được. Đã hoàn thành Bước 2: người dùng xác nhận chọn chữ trên iPhone thật đã chạy và tệp thử script không chạy script. Safari iPhone không chạy event listener trong iframe sandbox thiếu `allow-scripts`, nên trang cha kiểm tra vùng chọn định kỳ (`iframe.contentWindow.getSelection()`, 300ms khi màn hình đọc đang mở); sandbox và phần chặn script giữ nguyên, dòng chẩn đoán tạm đã bỏ. Đã làm Bước 3 trên PC: ô “Dịch thử” với Google (không chính thức) và MyMemory, chia câu dưới 500 byte, hiện nguồn/thời gian/lỗi; đã đẩy lên `main` (commit d092718), **chờ người dùng báo kết quả trên iPhone thật** để chốt nguồn dịch. Đã hoàn thành Bước 4: người dùng xác nhận trên iPhone thật đạt hết (thêm nhiều sách từ Files, thêm lại báo trùng, tắt hẳn app mở lại vẫn còn, xóa đúng); Dexie (`tu-sach` với 4 bảng), kiểm tra bằng epub.js, SHA-256 chống trùng, lưu Blob, danh sách, xóa có xác nhận, xin giữ dữ liệu lâu dài. Đã hoàn thành Bước 5: người dùng xác nhận trên iPhone thật đạt hết (mở sách đã lưu, nhớ vị trí đọc, tắt mở app, hai sách nhớ riêng). Đã hoàn thành Bước 6: người dùng xác nhận trên iPhone thật đạt hết (nút nhỏ/lớn chữ 5 mức 90–150%, nút sáng/tối, lưu vào localStorage `fontScale`/`theme`, màu nền và cỡ chữ đi vào nội dung sách qua theme của epub.js kể cả chương mới, đổi cỡ chữ giữ đoạn đang đọc). Đã xong Bước 7 (người dùng xác nhận trên iPhone): đánh dấu câu/đoạn nhiều màu, lưu Dexie, vẽ/xóa overlay, chạm highlight mở bảng đổi màu/xóa; đã sửa lỗi chồng màu, lệch highlight khi đổi cỡ chữ/xoay máy, màu dịu theo sáng/tối; commit `9aad6f8` đã đẩy lên `main`.
 - **Đồng ý gửi chữ ra ngoài:** Người dùng đã xác nhận **đồng ý** (26/12/2026) gửi phần chữ cần dịch tới dịch vụ bên ngoài: Google Translate công khai không chính thức và MyMemory. Cổng bắt buộc trước Bước 3 đã mở. Trong Bước 2 chưa có chức năng dịch và không gửi chữ ra ngoài.
 
 ---
@@ -451,6 +451,16 @@ Làm: bảng nhập ghi chú; gạch chân/dấu; bảng “Đánh dấu & ghi c
 
 Đạt khi: ghi chú cho một từ, một câu, một đoạn; sửa/xóa được; nhảy từ danh sách tới đúng đoạn; tắt/mở app vẫn còn; không vẽ trùng sau khi lật trang; hiển thị đúng ở chế độ tối.
 
+Tiêu chí tự kiểm tra (bổ sung 28/12/2026):
+
+- Trên PC (Chrome) ở 390×844, bấm nút như người dùng: chọn từ/câu/đoạn rồi bấm “Ghi chú” → bảng nhập hiện nguyên văn đoạn đã chọn; lưu ghi chú văn bản thuần (tiếng Việt, emoji, xuống dòng, ngoặc kép) → bản ghi `annotations` có `note`, `quote`, `cfiRange`; ghi chú không màu vẫn có gạch chân/dấu nhận biết trong sách; ghi chú có màu vừa highlight vừa gạch chân.
+- Chạm vào chữ có ghi chú mở bảng xem/sửa/xóa; sửa ghi chú lưu ngay và đổi đúng nội dung; xóa ghi chú chỉ xóa phần ghi chú (nếu còn màu thì giữ highlight), xóa highlight chỉ xóa màu (nếu còn ghi chú thì giữ ghi chú); xóa cả hai thì không còn bản ghi và không còn overlay mồ côi.
+- Nút “Đánh dấu & ghi chú” mở danh sách của sách đang đọc: có đoạn trích, nội dung ghi chú, màu (nếu có), thời gian; lọc được theo mục (tất cả / có ghi chú / có màu); chạm một mục nhảy tới đúng trang chứa đoạn đó.
+- Lật trang, đổi cỡ chữ, đổi sáng/tối, đóng rồi mở lại sách: ghi chú/highlight còn đúng chỗ, không vẽ trùng; ghi chú của sách đã lưu còn sau khi tải lại trang; “Đọc thử không lưu” không ghi vào Dexie.
+- Thử lỗi: bấm lưu/xóa liên tiếp nhanh không tạo bản trùng; lưu ghi chú rỗng coi như xóa ghi chú; ghi chú siêu dài bị giới hạn an toàn; annotation hỏng CFI không làm sập và vẫn hiện trong danh sách kèm báo không nhảy được.
+- Chụp màn hình sáng/tối ở 390×844, kiểm tra không tràn ngang, không che nút, chữ đọc rõ.
+- Chạy lại các bài kiểm tra Bước 2–7 (chặn script, chọn chữ, lưu vị trí, cỡ chữ/màu, highlight).
+
 ### Bước 9 — Xuất và nhập JSON
 
 Làm: định dạng JSON v1; xuất tất cả hoặc một sách; Web Share/tải file; nhập có kiểm tra, xem trước, ghép theo dấu vân tay + CFI, giao dịch; thông báo sách thiếu/lỗi.
@@ -462,6 +472,16 @@ Làm: định dạng JSON v1; xuất tất cả hoặc một sách; Web Share/t�
 - Sách thiếu được liệt kê, không gắn sai sách; thêm sách rồi nhập lại thì khớp.
 - Kịch bản cài lại: cài mới → thêm EPUB → nhập JSON → ghi chú/đánh dấu trở lại đúng vị trí.
 - Ghi chú có tiếng Việt, emoji, xuống dòng, dấu ngoặc kép không bị lỗi; JSON hỏng bị từ chối an toàn.
+
+Tiêu chí tự kiểm tra (bổ sung 28/12/2026):
+
+- Xuất toàn bộ thư viện và xuất riêng sách đang đọc tạo JSON UTF-8 đọc được bằng mắt, đúng định dạng v1 (`format`, `version: 1`, `exportedAt`, `books[]`, `annotations[]`), tên tệp có ngày và đuôi `.json`; không chứa Blob EPUB, vị trí đọc hay cache dịch. Trên PC kiểm tra cả nhánh tải tệp thường và nhánh Web Share API (giả lập `navigator.share`/`navigator.canShare`).
+- Nhập file JSON: xem trước hiện đúng số sách khớp, sách thiếu (liệt kê tên), thêm mới, cập nhật, bỏ qua, bản ghi lỗi; chỉ ghi khi bấm xác nhận, Hủy không đổi dữ liệu; ghi trong một giao dịch (giả lập lỗi giữa giao dịch → không thay đổi gì).
+- Ghép theo dấu vân tay sách + `cfiRange`: bản `updatedAt` mới hơn thắng, cũ hơn/bằng bị bỏ qua; nhập lại cùng tệp không nhân đôi; không xóa đánh dấu hiện có không có trong tệp; không đụng `progress`/`translations`.
+- Sách thiếu không bị gắn sang sách khác; thêm đúng EPUB còn thiếu rồi nhập lại thì khớp và ghi chú/highlight trở lại đúng vị trí; kịch bản cài lại (xóa hết dữ liệu trang → thêm EPUB → nhập JSON) khôi phục đúng.
+- Từ chối toàn bộ và báo rõ với JSON hỏng, sai tên định dạng, `version` không hỗ trợ, quá giới hạn dung lượng, sai kiểu dữ liệu gốc; bản ghi lỗi riêng lẻ (CFI sai, màu sai, ghi chú quá dài/không phải chuỗi) bị bỏ qua và đếm đúng sau xem trước.
+- Ghi chú tiếng Việt, emoji, xuống dòng, ngoặc kép đi vòng xuất → nhập không lỗi và hiển thị văn bản thuần (không chạy HTML); bấm nút liên tiếp nhanh không tạo giao dịch trùng.
+- Chụp màn hình sáng/tối 390×844, không tràn ngang; chạy lại các bài kiểm tra Bước 2–8.
 
 ### Bước 10 — Dịch Anh ↔ Việt trong lúc đọc
 
@@ -481,6 +501,16 @@ Làm:
 - Giả lập hết hạn mức: báo rõ dịch vụ hết hạn mức, dừng gọi tiếp, giữ phần đã dịch, cho thử lại phần còn thiếu; không thử lại vô hạn.
 - Chưa đồng ý thì không có request nào gửi chữ ra ngoài.
 
+Tiêu chí tự kiểm tra (bổ sung 28/12/2026):
+
+- Trên PC 390×844: chọn từ/câu/đoạn trong sách đã lưu → bấm “Dịch” mở bảng dịch; lần đầu hiện thông báo đồng ý nêu tên Google Translate (công khai không chính thức) và MyMemory, chỉ gửi sau khi bấm đồng ý; bấm từ chối/đóng thì không có request mạng nào; tắt/bật lại trong cài đặt và xóa cache dịch hoạt động.
+- Dịch được từ, câu, đoạn, đoạn dài nhiều câu, đoạn văn nhiều đoạn và câu quá khổ theo cả hai chiều Anh→Việt, Việt→Anh (giả lập nhà cung cấp trong test để chạy ổn định, kèm ít nhất một lần gọi thật nếu mạng cho phép); mọi request đều dưới 500 byte UTF-8; không vỡ cụm ký tự tiếng Việt/emoji; kết quả ghép đúng thứ tự, giữ xuống đoạn.
+- Nút “Dịch cả đoạn” lấy đúng đoạn văn chứa vùng chọn và dịch đoạn đó.
+- Cache theo khóa nhà cung cấp + ngôn ngữ đích + băm phần chữ đã chuẩn hóa khoảng trắng; dịch lại cùng đoạn (kể cả sau khi tải lại trang/mở lại sách) không gọi mạng; mảnh đã cache xem được khi offline, mảnh chưa cache báo cần mạng và không làm mất dữ liệu.
+- Tiến độ “Đang dịch x/y phần”, nút Hủy dừng giữa các yêu cầu và giữ phần đã dịch; lỗi giữa chừng giữ phần đã xong, đánh dấu phần còn thiếu, cho “Thử lại phần còn thiếu”.
+- Giả lập hết hạn mức/quá nhiều yêu cầu/mất mạng/phản hồi lỗi: báo rõ loại lỗi + tên dịch vụ, dừng ngay các phần tiếp theo, không tự thử lại vô hạn; nguồn dự phòng chỉ dùng khi đã nêu tên trong thông báo đồng ý.
+- Chụp màn hình sáng/tối 390×844 (bảng đồng ý, bảng dịch, kết quả, lỗi), không tràn ngang/che nút; chạy lại các bài kiểm tra Bước 2–9.
+
 ### Bước 11 — Offline và cập nhật phiên bản
 
 Làm: tích hợp vite-plugin-pwa theo mục 5.10; thông báo bản mới; kiểm tra không cache sách/API dịch.
@@ -491,11 +521,27 @@ Làm: tích hợp vite-plugin-pwa theo mục 5.10; thông báo bản mới; ki�
 - Dịch mảnh mới khi offline báo cần mạng, không làm mất dữ liệu.
 - Đưa lên thay đổi nhỏ: app báo có bản mới; chỉ tải lại khi đồng ý; cập nhật xong dữ liệu còn nguyên.
 
+Tiêu chí tự kiểm tra (bổ sung 28/12/2026):
+
+- `npm run build` sinh service worker + manifest đúng base GitHub Pages (kiểm tra cả giả lập `GITHUB_ACTIONS=true`, repo dạng `/<tên-repo>/`); precache chỉ gồm vỏ app và thư viện tĩnh (HTML, CSS, JS có hash, epub.js, JSZip, icon, manifest), không có EPUB người dùng, `/test-books/` không bị coi là dữ liệu sách, không cache API dịch; cấu hình không chặn/cache request dịch và không đưa Blob/IndexedDB vào Cache Storage.
+- Sau lần mở online đầu tiên, chạy ở bản `npm run preview` (390×844): service worker active; chuyển trình duyệt/ngắt mạng → tải lại trang vẫn vào Thư viện, mở sách đã lưu, lật trang, tạo highlight/ghi chú, giữ vị trí, xem bản dịch đã cache; dịch mảnh mới báo cần mạng, không mất dữ liệu.
+- Cơ chế cập nhật “hỏi trước”: khi có service worker chờ bản mới, app hiện thông báo có phiên bản mới và không tự tải lại; bấm “Để sau” giữ nguyên phiên đọc; bấm cập nhật thì lưu vị trí/ghi chú/pending trước rồi mới reload; sau reload dữ liệu còn nguyên. Kiểm tra bằng cách thay đổi nhỏ bản build và kích hoạt bản mới (hoặc mô phỏng waiting worker) trên preview.
+- Không có `allow-scripts`/`allowScriptedContent`; iframe vẫn chỉ `allow-same-origin`; EPUB thử script vẫn không chạy.
+- Chụp màn hình sáng/tối 390×844 thông báo cập nhật, trạng thái offline; chạy lại toàn bộ bài kiểm tra Bước 2–10.
+
 ### Bước 12 — Hoàn thiện và nghiệm thu
 
 Làm: trạng thái trống/đang tải/lỗi tiếng Việt; vùng an toàn; nút đủ lớn; xác nhận xóa; ghi chú dữ liệu chỉ nằm trên máy; thông báo cài đặt; README ngắn; rà soát bảo mật.
 
 Đạt khi: chạy trọn kịch bản từ cài mới → thêm sách → đọc → highlight → ghi chú → xuất/nhập JSON → dịch → tắt app → offline → mở lại vẫn đủ sách, đúng trang, đủ đánh dấu, ghi chú, bản dịch đã cache; EPUB thử có script vẫn không chạy.
+
+Tiêu chí tự kiểm tra (bổ sung 28/12/2026):
+
+- Rà soát toàn bộ màn hình: trạng thái trống/đang tải/lỗi bằng tiếng Việt dễ hiểu; thông báo dữ liệu chỉ nằm trên máy; xác nhận trước khi xóa sách/đánh dấu/ghi chú/xóa cache dịch; vùng an toàn tai thỏ/đáy; nút chính ≥ 44×44 px; không tràn ngang ở 390×844 (và 320 px nếu có thể).
+- README ngắn bằng tiếng Việt: cách chạy local, build, kiểm thử, cài lên iPhone, sao lưu/khôi phục JSON, giới hạn đã biết; cập nhật `AGENTS.md`/`PLAN.md` trạng thái cuối.
+- Rà soát bảo mật: không có khóa API/bí mật trong repo; không CDN; không `v-html` cho nội dung người dùng/sách; sandbox iframe chỉ `allow-same-origin`; `allowScriptedContent: false`; dịch chỉ gửi khi đồng ý và bấm nút; EPUB thử script không chạy dấu hiệu nào.
+- Chạy trọn kịch bản nghiệm thu tự động trên PC 390×844 (Chrome; WebKit nếu có): cài mới → thêm sách → đọc → đổi cỡ/màu → highlight → ghi chú → sửa/xóa → xuất JSON → xóa đánh dấu → nhập JSON → dịch (đồng ý, cache) → tải lại/đóng mở → offline → mở lại vẫn đủ sách, đúng trang, đủ đánh dấu, ghi chú, bản dịch đã cache; EPUB thử script vẫn không chạy.
+- Ghi rõ trong `PLAN.md` những gì đã kiểm tra trên PC/WebKit, điều gì còn chưa chắc và những gì chưa thử trên iPhone thật.
 
 ---
 
