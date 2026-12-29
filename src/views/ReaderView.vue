@@ -28,6 +28,7 @@ import {
   saveTranslationConsent,
   saveTranslationTarget,
 } from '../services/settings.js'
+import { registerFlushHandler } from '../services/update.js'
 import { getProvider } from '../services/translation/providers.js'
 import {
   clearProviderPause,
@@ -118,6 +119,7 @@ let stageNoticeTimer = null
 let unmounted = false
 
 // Lưu vị trí đọc cho sách đã lưu (Bước 5).
+let unregisterFlush = null
 let progressReady = false
 let pendingCfi = ''
 let saveTimer = null
@@ -324,8 +326,8 @@ function flushProgress() {
   saveTimer = null
   const cfi = pendingCfi
   pendingCfi = ''
-  if (!isSavedBook.value || !progressReady || !cfi || !props.book?.id) return
-  saveProgress(props.book.id, cfi).catch((error) => {
+  if (!isSavedBook.value || !progressReady || !cfi || !props.book?.id) return Promise.resolve()
+  return saveProgress(props.book.id, cfi).catch((error) => {
     console.warn('Không lưu được vị trí đọc:', error)
   })
 }
@@ -905,6 +907,40 @@ function deleteHighlight() {
   return deleteAnnotationRecord()
 }
 
+// Xác nhận trước khi xóa đánh dấu/ghi chú (Bước 12).
+const pendingAnnotationConfirm = ref(null)
+
+function askDeleteAnnotation(target = null) {
+  const record = target || activeAnnotation.value || panelAnnotation.value
+  const cfiRange =
+    record?.cfiRange || noteEditor.value?.cfiRange || activeHighlight.value?.cfiRange
+  if (!cfiRange || annotationBusy.value) return
+  pendingAnnotationConfirm.value = {
+    kind: 'delete',
+    target: record || null,
+    quote: record?.quote || '',
+  }
+}
+
+function askClearAnnotationNote() {
+  const record = activeAnnotation.value || panelAnnotation.value
+  if (!record?.cfiRange || annotationBusy.value) return
+  pendingAnnotationConfirm.value = { kind: 'note', target: null, quote: record.quote || '' }
+}
+
+function cancelAnnotationConfirm() {
+  if (annotationBusy.value) return
+  pendingAnnotationConfirm.value = null
+}
+
+async function confirmAnnotationAction() {
+  const action = pendingAnnotationConfirm.value
+  if (!action || annotationBusy.value) return
+  if (action.kind === 'note') await clearAnnotationNote()
+  else await deleteAnnotationRecord(action.target)
+  pendingAnnotationConfirm.value = null
+}
+
 function openNoteFromSelection() {
   if (!selected.value) return
   const snapshot = selected.value
@@ -1278,10 +1314,14 @@ function goBack() {
 onMounted(() => {
   document.addEventListener('visibilitychange', handleVisibilityChange)
   window.addEventListener('pagehide', handlePageHide)
+  // Trước khi tải lại để cập nhật phiên bản, ghi ngay vị trí đang chờ.
+  unregisterFlush = registerFlushHandler(() => flushProgress())
   startReader()
 })
 
 onBeforeUnmount(() => {
+  unregisterFlush?.()
+  unregisterFlush = null
   flushProgress()
   resetProgressTracking()
   document.removeEventListener('visibilitychange', handleVisibilityChange)
@@ -1620,7 +1660,7 @@ onBeforeUnmount(() => {
               class="selection-action"
               type="button"
               :disabled="annotationBusy"
-              @click="clearAnnotationNote"
+              @click="askClearAnnotationNote"
             >
               Xóa ghi chú
             </button>
@@ -1645,7 +1685,7 @@ onBeforeUnmount(() => {
               class="selection-action selection-action-danger"
               type="button"
               :disabled="annotationBusy"
-              @click="deleteAnnotationRecord()"
+              @click="askDeleteAnnotation()"
             >
               Xóa hết
             </button>
@@ -1855,7 +1895,7 @@ onBeforeUnmount(() => {
                   class="annotation-mini annotation-mini-danger"
                   type="button"
                   :disabled="annotationBusy"
-                  @click="deleteAnnotationRecord(item)"
+                  @click="askDeleteAnnotation(item)"
                 >
                   Xóa
                 </button>
@@ -2098,5 +2138,51 @@ onBeforeUnmount(() => {
         </div>
       </section>
     </Transition>
+
+    <div
+      v-if="pendingAnnotationConfirm"
+      class="confirm-backdrop"
+      role="presentation"
+      @click.self="cancelAnnotationConfirm"
+    >
+      <div
+        class="confirm-card"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="annotation-confirm-title"
+      >
+        <h2 id="annotation-confirm-title" class="confirm-title">
+          {{ pendingAnnotationConfirm.kind === 'note' ? 'Xóa ghi chú này?' : 'Xóa đánh dấu này?' }}
+        </h2>
+        <p class="confirm-text">
+          <template v-if="pendingAnnotationConfirm.kind === 'note'">
+            Ghi chú của đoạn “{{ pendingAnnotationConfirm.quote || 'đã chọn' }}” sẽ bị xóa.
+            Màu đánh dấu (nếu có) vẫn được giữ.
+          </template>
+          <template v-else>
+            Đánh dấu và ghi chú của đoạn “{{ pendingAnnotationConfirm.quote || 'đã chọn' }}” sẽ
+            bị xóa khỏi sách này.
+          </template>
+        </p>
+        <div class="confirm-actions">
+          <button
+            class="confirm-cancel"
+            type="button"
+            :disabled="annotationBusy"
+            @click="cancelAnnotationConfirm"
+          >
+            Hủy
+          </button>
+          <button
+            class="confirm-delete"
+            type="button"
+            :disabled="annotationBusy"
+            @click="confirmAnnotationAction"
+          >
+            {{ annotationBusy ? 'Đang xóa…' : 'Xóa' }}
+          </button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>

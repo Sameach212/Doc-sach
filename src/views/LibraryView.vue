@@ -46,6 +46,7 @@ const applyingBackup = ref(false)
 const translationSettings = ref(loadTranslationSettings())
 const translationCacheCount = ref(0)
 const clearingTranslationCache = ref(false)
+const pendingClearCache = ref(false)
 
 const backupPreview = ref(null)
 const backupBusy = computed(() => exporting.value || readingBackup.value || applyingBackup.value)
@@ -266,7 +267,17 @@ function toggleTranslationConsent() {
   )
 }
 
-async function clearTranslationCacheNow() {
+function askClearTranslationCache() {
+  if (clearingTranslationCache.value) return
+  pendingClearCache.value = true
+}
+
+function cancelClearTranslationCache() {
+  if (clearingTranslationCache.value) return
+  pendingClearCache.value = false
+}
+
+async function confirmClearTranslationCache() {
   if (clearingTranslationCache.value) return
   clearingTranslationCache.value = true
   try {
@@ -283,6 +294,7 @@ async function clearTranslationCacheNow() {
     showMessage('Không xóa được cache dịch. Hãy thử lại.', 'error')
   } finally {
     clearingTranslationCache.value = false
+    pendingClearCache.value = false
   }
 }
 
@@ -366,7 +378,7 @@ onBeforeUnmount(() => {
             <h1>Tủ Sách</h1>
           </div>
         </div>
-        <span class="preview-pill">Bước 5</span>
+        <span class="preview-pill">v1</span>
       </div>
     </header>
 
@@ -665,7 +677,7 @@ onBeforeUnmount(() => {
             class="text-button settings-clear-cache"
             type="button"
             :disabled="clearingTranslationCache"
-            @click="clearTranslationCacheNow"
+            @click="askClearTranslationCache"
           >
             {{ clearingTranslationCache ? 'Đang xóa…' : 'Xóa cache dịch' }}
           </button>
@@ -773,6 +785,44 @@ onBeforeUnmount(() => {
             @click="confirmDelete"
           >
             {{ deleting ? 'Đang xóa…' : 'Xóa sách' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div
+      v-if="pendingClearCache"
+      class="confirm-backdrop"
+      role="presentation"
+      @click.self="cancelClearTranslationCache"
+    >
+      <div
+        class="confirm-card"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="clear-cache-title"
+      >
+        <h2 id="clear-cache-title" class="confirm-title">Xóa cache dịch?</h2>
+        <p class="confirm-text">
+          Toàn bộ bản dịch đã lưu trên máy ({{ translationCacheCount }} phần) sẽ bị xóa. Sách,
+          vị trí đọc, đánh dấu và ghi chú không bị ảnh hưởng.
+        </p>
+        <div class="confirm-actions">
+          <button
+            class="confirm-cancel"
+            type="button"
+            :disabled="clearingTranslationCache"
+            @click="cancelClearTranslationCache"
+          >
+            Hủy
+          </button>
+          <button
+            class="confirm-delete"
+            type="button"
+            :disabled="clearingTranslationCache"
+            @click="confirmClearTranslationCache"
+          >
+            {{ clearingTranslationCache ? 'Đang xóa…' : 'Xóa cache' }}
           </button>
         </div>
       </div>

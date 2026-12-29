@@ -2,6 +2,7 @@
 import { shallowRef } from 'vue'
 import LibraryView from './views/LibraryView.vue'
 import ReaderView from './views/ReaderView.vue'
+import UpdateBanner from './components/UpdateBanner.vue'
 
 // Chỉ giữ một sách đang mở. Với sách đã lưu, ReaderView tự tải Blob từ Dexie;
 // với "Đọc thử không lưu", tệp chỉ nằm trong bộ nhớ.
@@ -29,6 +30,7 @@ function closeReader() {
 </script>
 
 <template>
+  <UpdateBanner />
   <ReaderView v-if="openedBook" :book="openedBook" @close="closeReader" />
   <LibraryView v-else @open-trial-book="openTrialBook" @open-saved-book="openSavedBook" />
 </template>
