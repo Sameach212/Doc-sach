@@ -21,10 +21,19 @@ import {
   FONT_SCALES,
   fontSizePercent,
   loadReaderSettings,
+  loadTranslationSettings,
   normalizeFontIndex,
   saveFontIndex,
   saveTheme,
+  saveTranslationConsent,
+  saveTranslationTarget,
 } from '../services/settings.js'
+import { getProvider } from '../services/translation/providers.js'
+import {
+  clearProviderPause,
+  PRIMARY_TRANSLATION_PROVIDER_ID,
+  translateTextWithCache,
+} from '../services/translation/reader.js'
 import {
   cleanQuote,
   formatAnnotationTime,
@@ -91,6 +100,14 @@ const ANNOTATION_FILTERS = [
 const initialSettings = loadReaderSettings()
 const fontIndex = ref(initialSettings.fontIndex)
 const theme = ref(initialSettings.theme)
+
+// Dịch khi đọc (Bước 10): bảng dịch riêng ở đáy màn hình, không sửa chữ trong trang sách.
+const translation = ref(null)
+const trialTranslationCache = new Map()
+let translationController = null
+let translationSeq = 0
+const canShareText =
+  typeof navigator !== 'undefined' && typeof navigator.share === 'function'
 
 const SAVE_DEBOUNCE_MS = 300
 
@@ -159,8 +176,69 @@ const isFooterCovered = computed(
     Boolean(selected.value) ||
     Boolean(activeHighlight.value) ||
     Boolean(noteEditor.value) ||
-    annotationsPanelOpen.value,
+    annotationsPanelOpen.value ||
+    Boolean(translation.value),
 )
+
+const translationProgressText = computed(() => {
+  const state = translation.value
+  if (!state?.running) return ''
+  if (!state.totalCount) return 'Đang chuẩn bị…'
+  return `Đang dịch ${Math.min(state.doneCount, state.totalCount)}/${state.totalCount} phần…`
+})
+
+const translationProgressPercent = computed(() => {
+  const state = translation.value
+  if (!state?.totalCount) return 0
+  return Math.max(0, Math.min(100, Math.round((state.doneCount / state.totalCount) * 100)))
+})
+
+const translationProviderText = computed(() => {
+  const state = translation.value
+  if (!state || state.phase !== 'active' || !state.chunks.length) return ''
+  const labels = []
+  for (const chunk of state.chunks) {
+    if (chunk.status === 'done' && chunk.providerLabel && !labels.includes(chunk.providerLabel)) {
+      labels.push(chunk.providerLabel)
+    }
+  }
+  if (!labels.length && state.providerLabel) labels.push(state.providerLabel)
+  return labels.join(' • ')
+})
+
+const translationInfoText = computed(() => {
+  const state = translation.value
+  if (!state || state.phase !== 'active' || state.running) return ''
+  if (!state.chunks.length) return ''
+  const total = state.totalCount || state.chunks.length
+  const parts = []
+  if (total > 1) {
+    parts.push(`Đã chia thành ${total} phần, mỗi phần dưới 500 byte, gửi lần lượt.`)
+  }
+  let counts = `Đã dịch ${state.doneCount}/${total} phần`
+  if (state.cachedCount > 0) counts += ` (${state.cachedCount} phần lấy từ cache)`
+  if (state.missingCount > 0) counts += `; còn thiếu ${state.missingCount} phần`
+  parts.push(`${counts}.`)
+  if (translationProviderText.value) parts.push(`Nguồn: ${translationProviderText.value}.`)
+  return parts.join(' ')
+})
+
+const fallbackProviderLabel = computed(() => {
+  const state = translation.value
+  if (!state) return ''
+  const altId =
+    state.providerId === PRIMARY_TRANSLATION_PROVIDER_ID ? 'mymemory' : PRIMARY_TRANSLATION_PROVIDER_ID
+  return getProvider(altId)?.label || ''
+})
+
+const canFallbackTranslation = computed(() => {
+  const state = translation.value
+  if (!state || state.running || !state.error || !state.chunks.length) return false
+  if (state.missingCount <= 0) return false
+  return ['QUOTA', 'RATE_LIMIT', 'NETWORK', 'TIMEOUT', 'BAD_RESPONSE', 'PROVIDER'].includes(
+    state.error.code,
+  )
+})
 
 const noteCount = computed(
   () => annotations.value.filter((item) => hasAnnotationNote(item.note)).length,
@@ -281,6 +359,317 @@ function toggleTheme() {
   engine?.setTheme(next)
 }
 
+function translationTargetName(lang) {
+  return lang === 'en' ? 'English' : 'Tiếng Việt'
+}
+
+// Mặc định đích là ngôn ngữ khác với ngôn ngữ sách; nhớ lựa chọn gần nhất của người dùng.
+function targetLangForNewTranslation() {
+  const saved = loadTranslationSettings().lastTarget
+  if (saved) return saved
+  const bookLanguage = String(bookInfo.value.language || '').toLowerCase()
+  return bookLanguage.startsWith('vi') ? 'en' : 'vi'
+}
+
+function createTranslationState({ text, paragraphText, cfiRange }) {
+  const trimmedText = String(text || '').trim()
+  const paragraph = String(paragraphText || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  const settings = loadTranslationSettings()
+  return {
+    quoteText: trimmedText,
+    sourceText: trimmedText,
+    paragraphText: paragraph && paragraph !== trimmedText ? paragraph : '',
+    fromParagraph: false,
+    cfiRange: cfiRange || '',
+    targetLang: targetLangForNewTranslation(),
+    phase: settings.consent ? 'active' : 'consent',
+    running: false,
+    chunks: [],
+    totalCount: 0,
+    doneCount: 0,
+    missingCount: 0,
+    cachedCount: 0,
+    error: null,
+    displayText: '',
+    translatedText: '',
+    hasSplitSentence: false,
+    maxChunkBytes: 0,
+    providerId: PRIMARY_TRANSLATION_PROVIDER_ID,
+    providerLabel: getProvider(PRIMARY_TRANSLATION_PROVIDER_ID)?.label || '',
+    pauseUntil: 0,
+    pauseActive: false,
+    copyNotice: '',
+  }
+}
+
+function resetTranslationResult(state) {
+  state.chunks = []
+  state.totalCount = 0
+  state.doneCount = 0
+  state.missingCount = 0
+  state.cachedCount = 0
+  state.error = null
+  state.displayText = ''
+  state.translatedText = ''
+  state.hasSplitSentence = false
+  state.maxChunkBytes = 0
+  state.pauseUntil = 0
+  state.pauseActive = false
+  state.copyNotice = ''
+  state.providerId = PRIMARY_TRANSLATION_PROVIDER_ID
+  state.providerLabel = getProvider(PRIMARY_TRANSLATION_PROVIDER_ID)?.label || ''
+}
+
+function applyTranslationResult(state, result) {
+  state.chunks = result.chunks
+  state.totalCount = result.totalCount
+  state.doneCount = result.doneCount
+  state.missingCount = result.missingCount
+  state.cachedCount = result.cachedCount
+  state.translatedText = result.translatedText
+  state.displayText = result.displayText
+  state.hasSplitSentence = result.hasSplitSentence
+  state.maxChunkBytes = result.maxChunkBytes
+  state.error = result.error
+  state.providerId = result.providerId
+  state.providerLabel = result.providerLabel
+  state.pauseUntil = result.pauseUntil || 0
+  state.pauseActive = Boolean(result.pauseActive)
+}
+
+function closeTranslation() {
+  translationSeq += 1
+  translationController?.abort()
+  translationController = null
+  translation.value = null
+}
+
+function openTranslation({ text, paragraphText = '', cfiRange = '' }) {
+  const state = createTranslationState({ text, paragraphText, cfiRange })
+  if (!state.sourceText) return
+  blurFooterFocus()
+  translationSeq += 1
+  translationController?.abort()
+  translationController = null
+  translation.value = state
+  activeHighlight.value = null
+  showColorPicker.value = false
+  noteEditor.value = null
+  annotationsPanelOpen.value = false
+  clearSelectionState()
+  engine?.clearNativeSelection()
+  hideStageNotice()
+  if (state.phase === 'active') {
+    startTranslationRun({ providerId: PRIMARY_TRANSLATION_PROVIDER_ID })
+  }
+}
+
+function openTranslationFromSelection() {
+  if (!selected.value) return
+  const snapshot = selected.value
+  openTranslation({
+    text: snapshot.quote,
+    paragraphText: snapshot.paragraphText || '',
+    cfiRange: snapshot.cfiRange || '',
+  })
+}
+
+function openTranslationFromHighlight() {
+  const record = panelAnnotation.value
+  if (!record?.quote) return
+  openTranslation({
+    text: record.quote,
+    paragraphText: '',
+    cfiRange: record.cfiRange || '',
+  })
+}
+
+async function startTranslationRun({
+  providerId = PRIMARY_TRANSLATION_PROVIDER_ID,
+  existingChunks = null,
+  clearPause = false,
+} = {}) {
+  const state = translation.value
+  if (!state || state.running || state.phase !== 'active') return
+  const provider = getProvider(providerId)
+  if (!provider) return
+  if (clearPause) clearProviderPause(providerId)
+
+  const mySeq = (translationSeq += 1)
+  const controller = new AbortController()
+  translationController?.abort()
+  translationController = controller
+  state.running = true
+  state.providerId = providerId
+  state.providerLabel = provider.label
+  state.error = null
+  state.pauseUntil = 0
+  state.pauseActive = false
+  state.copyNotice = ''
+  if (!existingChunks) {
+    resetTranslationResult(state)
+    state.providerId = providerId
+    state.providerLabel = provider.label
+  }
+
+  try {
+    const result = await translateTextWithCache({
+      text: state.sourceText,
+      targetLang: state.targetLang,
+      providerId,
+      existingChunks,
+      signal: controller.signal,
+      persistCache: isSavedBook.value,
+      memoryCache: trialTranslationCache,
+      onPrepared({ total }) {
+        if (mySeq !== translationSeq || translation.value !== state) return
+        state.totalCount = total
+        state.missingCount = Math.max(0, total - state.doneCount)
+      },
+      onProgress({ done, total }) {
+        if (mySeq !== translationSeq || translation.value !== state) return
+        state.totalCount = total
+        state.doneCount = done
+        state.missingCount = Math.max(0, total - done)
+      },
+    })
+    if (mySeq !== translationSeq || translation.value !== state) return
+    applyTranslationResult(state, result)
+  } catch (error) {
+    if (mySeq !== translationSeq || translation.value !== state) return
+    console.warn('Không dịch được:', error)
+    state.error = {
+      code: error?.code || 'UNKNOWN',
+      label: error?.label || 'Lỗi',
+      message: error?.message || 'Không dịch được. Hãy thử lại.',
+      detail: '',
+      providerId,
+      providerLabel: provider.label,
+    }
+    state.missingCount = Math.max(0, state.totalCount - state.doneCount)
+  } finally {
+    if (translationController === controller) translationController = null
+    if (mySeq === translationSeq && translation.value === state) state.running = false
+  }
+}
+
+function agreeAndTranslate() {
+  const state = translation.value
+  if (!state || state.running) return
+  saveTranslationConsent(true)
+  state.phase = 'active'
+  state.copyNotice = ''
+  startTranslationRun({ providerId: state.providerId || PRIMARY_TRANSLATION_PROVIDER_ID })
+}
+
+function declineTranslation() {
+  const state = translation.value
+  if (!state || state.running) return
+  state.phase = 'declined'
+  state.copyNotice = ''
+}
+
+function setTranslationTarget(lang) {
+  const state = translation.value
+  const next = lang === 'en' ? 'en' : 'vi'
+  if (!state || state.phase !== 'active' || state.running || state.targetLang === next) return
+  state.targetLang = next
+  saveTranslationTarget(next)
+  resetTranslationResult(state)
+}
+
+function startFreshTranslation() {
+  const state = translation.value
+  if (!state || state.running || state.phase !== 'active') return
+  startTranslationRun({ providerId: state.providerId || PRIMARY_TRANSLATION_PROVIDER_ID })
+}
+
+function retryMissingTranslation({ clearPause = false } = {}) {
+  const state = translation.value
+  if (!state || state.running || state.phase !== 'active' || !state.chunks.length) return
+  startTranslationRun({
+    providerId: state.providerId || PRIMARY_TRANSLATION_PROVIDER_ID,
+    existingChunks: state.chunks,
+    clearPause,
+  })
+}
+
+function retryWithFallback() {
+  const state = translation.value
+  if (!state || state.running || state.phase !== 'active' || !state.chunks.length) return
+  const altId =
+    state.providerId === PRIMARY_TRANSLATION_PROVIDER_ID ? 'mymemory' : PRIMARY_TRANSLATION_PROVIDER_ID
+  startTranslationRun({ providerId: altId, existingChunks: state.chunks })
+}
+
+function cancelTranslationRun() {
+  translationController?.abort()
+}
+
+function translateWholeParagraph() {
+  const state = translation.value
+  if (!state || state.running || state.phase !== 'active' || !state.paragraphText) return
+  state.sourceText = state.paragraphText
+  state.fromParagraph = true
+  resetTranslationResult(state)
+  startTranslationRun({ providerId: PRIMARY_TRANSLATION_PROVIDER_ID })
+}
+
+function translateSelectedOnly() {
+  const state = translation.value
+  if (!state || state.running || state.phase !== 'active' || !state.fromParagraph) return
+  state.sourceText = state.quoteText
+  state.fromParagraph = false
+  resetTranslationResult(state)
+  startTranslationRun({ providerId: PRIMARY_TRANSLATION_PROVIDER_ID })
+}
+
+async function copySourceText() {
+  const state = translation.value
+  if (!state) return
+  const text = state.sourceText
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text)
+      state.copyNotice = 'Đã sao chép đoạn chữ.'
+      return
+    }
+    const area = document.createElement('textarea')
+    area.value = text
+    area.setAttribute('readonly', '')
+    area.style.position = 'fixed'
+    area.style.opacity = '0'
+    document.body.appendChild(area)
+    area.select()
+    const copied = document.execCommand?.('copy')
+    document.body.removeChild(area)
+    state.copyNotice = copied
+      ? 'Đã sao chép đoạn chữ.'
+      : 'Không sao chép được. Hãy chọn đoạn chữ rồi sao chép thủ công.'
+  } catch (error) {
+    console.warn('Không sao chép được đoạn chữ:', error)
+    state.copyNotice = 'Không sao chép được. Hãy chọn đoạn chữ rồi sao chép thủ công.'
+  }
+}
+
+async function shareSourceText() {
+  const state = translation.value
+  if (!state || typeof navigator === 'undefined' || typeof navigator.share !== 'function') return
+  try {
+    await navigator.share({ text: state.sourceText })
+    state.copyNotice = 'Đã mở chia sẻ đoạn chữ.'
+  } catch (error) {
+    if (error?.name === 'AbortError') {
+      state.copyNotice = 'Đã hủy chia sẻ.'
+    } else {
+      console.warn('Không mở được chia sẻ:', error)
+      state.copyNotice = 'Không mở được chia sẻ. Hãy dùng “Sao chép đoạn chữ”.'
+    }
+  }
+}
+
 function handleVisibilityChange() {
   if (document.visibilityState === 'hidden') flushProgress()
 }
@@ -290,6 +679,7 @@ function handlePageHide() {
 }
 
 function handleSelection(snapshot) {
+  if (translation.value) closeTranslation()
   selected.value = snapshot
   actionNotice.value = ''
   hideStageNotice()
@@ -384,6 +774,7 @@ function handleHighlightClick(payload) {
   const color = found ? found.color : normalizeHighlightColor(data.color)
   const quote = found?.quote || data.quote || ''
   if (!found && !color && data.hasNote !== 'yes') return
+  if (translation.value) closeTranslation()
   noteEditor.value = null
   annotationsPanelOpen.value = false
   activeHighlight.value = {
@@ -535,6 +926,7 @@ function openNoteFromSelection() {
 
 function openNoteEditorFor(record, returnTo = 'annotation') {
   if (!record?.cfiRange) return
+  if (translation.value) closeTranslation()
   const found = findAnnotationByCfi(record.cfiRange) || record
   noteEditor.value = {
     returnTo,
@@ -630,6 +1022,7 @@ async function saveNoteEditor() {
 function openAnnotationsPanel() {
   if (!isReady.value || noteEditor.value) return
   blurFooterFocus()
+  if (translation.value) closeTranslation()
   clearSelectionState()
   activeHighlight.value = null
   showColorPicker.value = false
@@ -717,6 +1110,11 @@ function destroyEngine() {
 function resetReaderState() {
   hideStageNotice()
   clearSelectionState()
+  if (translation.value) closeTranslation()
+  translationSeq += 1
+  translationController?.abort()
+  translationController = null
+  translation.value = null
   activeHighlight.value = null
   showColorPicker.value = false
   noteEditor.value = null
@@ -872,20 +1270,6 @@ function dismissSelection() {
   engine?.clearNativeSelection()
 }
 
-function handlePlaceholderAction(kind) {
-  if (kind === 'note') {
-    if (activeHighlight.value && !selected.value) {
-      openNoteEditorFor(panelAnnotation.value, 'annotation')
-    } else {
-      openNoteFromSelection()
-    }
-    return
-  }
-  if (kind === 'translate') {
-    actionNotice.value = 'Dịch sẽ hoạt động ở Bước 10. Chưa có chữ nào được gửi đi.'
-  }
-}
-
 function goBack() {
   flushProgress()
   emit('close')
@@ -904,6 +1288,9 @@ onBeforeUnmount(() => {
   window.removeEventListener('pagehide', handlePageHide)
   unmounted = true
   sessionToken += 1
+  translationSeq += 1
+  translationController?.abort()
+  translationController = null
   window.clearTimeout(stageNoticeTimer)
   stageNoticeTimer = null
   destroyEngine()
@@ -1149,11 +1536,7 @@ onBeforeUnmount(() => {
             <button class="selection-action" type="button" @click="openNoteFromSelection">
               Ghi chú
             </button>
-            <button
-              class="selection-action"
-              type="button"
-              @click="handlePlaceholderAction('translate')"
-            >
+            <button class="selection-action" type="button" @click="openTranslationFromSelection">
               Dịch
             </button>
           </div>
@@ -1254,7 +1637,7 @@ onBeforeUnmount(() => {
               class="selection-action"
               type="button"
               :disabled="annotationBusy"
-              @click="handlePlaceholderAction('translate')"
+              @click="openTranslationFromHighlight"
             >
               Dịch
             </button>
@@ -1479,6 +1862,239 @@ onBeforeUnmount(() => {
               </div>
             </li>
           </ul>
+        </div>
+      </section>
+    </Transition>
+
+    <Transition name="sheet">
+      <section
+        v-if="translation"
+        class="selection-sheet translation-sheet"
+        aria-label="Dịch đoạn chữ"
+      >
+        <div class="selection-inner translation-inner">
+          <div class="selection-top">
+            <p class="selection-label">
+              {{ translation.fromParagraph ? 'Dịch cả đoạn' : 'Dịch đoạn chữ' }}
+            </p>
+            <button
+              class="selection-close"
+              type="button"
+              aria-label="Đóng bảng dịch"
+              @click="closeTranslation"
+            >
+              <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+                <path
+                  d="m5.5 5.5 9 9m0-9-9 9"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                />
+              </svg>
+            </button>
+          </div>
+
+          <div class="translation-source">
+            <p class="translation-source-label">
+              {{ translation.fromParagraph ? 'Đoạn gốc' : 'Đoạn đã chọn' }}
+            </p>
+            <blockquote class="selection-quote translation-source-text">
+              {{ translation.sourceText }}
+            </blockquote>
+          </div>
+
+          <template v-if="translation.phase === 'consent'">
+            <div class="translation-consent-box">
+              <p class="translation-consent-title">Gửi chữ để dịch?</p>
+              <p class="translation-consent-text">
+                Khi bạn đồng ý, đúng phần chữ trên sẽ được gửi tới Google Translate (điểm truy cập
+                công khai không chính thức) và MyMemory để dịch. Không gửi gì khác và không tự gửi
+                khi đang đọc. Bạn có thể tắt lại trong mục “Cài đặt dịch” ở Thư viện.
+              </p>
+            </div>
+            <div class="translation-actions">
+              <button class="selection-action" type="button" @click="declineTranslation">
+                Không đồng ý
+              </button>
+              <button
+                class="selection-action selection-action-primary"
+                type="button"
+                @click="agreeAndTranslate"
+              >
+                Đồng ý và dịch
+              </button>
+            </div>
+          </template>
+
+          <template v-else-if="translation.phase === 'declined'">
+            <div class="translation-consent-box">
+              <p class="translation-consent-title">Chưa gửi chữ ra ngoài</p>
+              <p class="translation-consent-text">
+                Không có yêu cầu nào được gửi đi. Bạn có thể sao chép hoặc chia sẻ đoạn chữ để tự
+                dịch ở ứng dụng khác.
+              </p>
+            </div>
+            <div class="translation-actions translation-actions-wrap">
+              <button class="selection-action" type="button" @click="copySourceText">
+                Sao chép đoạn chữ
+              </button>
+              <button
+                v-if="canShareText"
+                class="selection-action"
+                type="button"
+                @click="shareSourceText"
+              >
+                Chia sẻ đoạn chữ
+              </button>
+              <button
+                class="selection-action selection-action-primary"
+                type="button"
+                @click="agreeAndTranslate"
+              >
+                Đồng ý và dịch
+              </button>
+            </div>
+            <p v-if="translation.copyNotice" class="translation-hint" role="status">
+              {{ translation.copyNotice }}
+            </p>
+          </template>
+
+          <template v-else>
+            <div class="translation-target-row">
+              <span class="translation-target-label">Dịch sang</span>
+              <div class="translation-targets" role="group" aria-label="Ngôn ngữ đích">
+                <button
+                  class="translation-target"
+                  type="button"
+                  :class="{ 'is-active': translation.targetLang === 'vi' }"
+                  :aria-pressed="translation.targetLang === 'vi'"
+                  :disabled="translation.running"
+                  @click="setTranslationTarget('vi')"
+                >
+                  Tiếng Việt
+                </button>
+                <button
+                  class="translation-target"
+                  type="button"
+                  :class="{ 'is-active': translation.targetLang === 'en' }"
+                  :aria-pressed="translation.targetLang === 'en'"
+                  :disabled="translation.running"
+                  @click="setTranslationTarget('en')"
+                >
+                  English
+                </button>
+              </div>
+            </div>
+
+            <template v-if="translation.running">
+              <p class="translation-progress-text" role="status" aria-live="polite">
+                {{ translationProgressText }}
+              </p>
+              <div class="translation-progress" aria-hidden="true">
+                <span
+                  class="translation-progress-bar"
+                  :style="{ width: translationProgressPercent + '%' }"
+                ></span>
+              </div>
+              <p v-if="translation.providerLabel" class="translation-hint">
+                Nguồn: {{ translation.providerLabel }}
+              </p>
+            </template>
+
+            <div
+              v-if="translation.error"
+              class="translate-run-error translation-error"
+              role="alert"
+            >
+              <strong>{{ translation.error.label }}</strong>
+              <span>{{ translation.error.message }}</span>
+              <small v-if="translation.error.detail">
+                Dịch vụ trả lời: {{ translation.error.detail }}
+              </small>
+            </div>
+
+            <div v-if="translation.displayText" class="translation-result" aria-live="polite">
+              <p class="translation-result-label">
+                {{ translation.fromParagraph ? 'Bản dịch cả đoạn' : 'Bản dịch' }}
+              </p>
+              <p class="translation-result-text">{{ translation.displayText }}</p>
+            </div>
+
+            <p v-if="translationInfoText" class="translation-hint">{{ translationInfoText }}</p>
+            <p v-if="translation.hasSplitSentence" class="translation-hint">
+              Có câu dài đã được chia nhỏ để mỗi lần gửi dưới 500 byte.
+            </p>
+            <p v-if="translation.copyNotice" class="translation-hint" role="status">
+              {{ translation.copyNotice }}
+            </p>
+
+            <div class="translation-actions translation-actions-wrap">
+              <button
+                v-if="!translation.running && translation.chunks.length === 0 && !translation.error"
+                class="selection-action selection-action-primary"
+                type="button"
+                @click="startFreshTranslation"
+              >
+                Dịch sang {{ translationTargetName(translation.targetLang) }}
+              </button>
+
+              <button
+                v-if="translation.running"
+                class="selection-action translation-cancel-button"
+                type="button"
+                @click="cancelTranslationRun"
+              >
+                Hủy
+              </button>
+
+              <template
+                v-if="
+                  !translation.running &&
+                  translation.error &&
+                  translation.missingCount > 0 &&
+                  translation.chunks.length > 0
+                "
+              >
+                <button
+                  class="selection-action selection-action-primary"
+                  type="button"
+                  @click="retryMissingTranslation({ clearPause: translation.pauseActive })"
+                >
+                  {{ translation.pauseActive ? 'Thử lại ngay' : 'Thử lại phần còn thiếu' }}
+                </button>
+                <button
+                  v-if="canFallbackTranslation"
+                  class="selection-action"
+                  type="button"
+                  @click="retryWithFallback"
+                >
+                  Thử phần còn thiếu bằng {{ fallbackProviderLabel }}
+                </button>
+              </template>
+
+              <button
+                v-if="
+                  !translation.running &&
+                  !translation.fromParagraph &&
+                  translation.paragraphText
+                "
+                class="selection-action"
+                type="button"
+                @click="translateWholeParagraph"
+              >
+                Dịch cả đoạn
+              </button>
+              <button
+                v-if="!translation.running && translation.fromParagraph"
+                class="selection-action"
+                type="button"
+                @click="translateSelectedOnly"
+              >
+                Chỉ dịch đoạn đã chọn
+              </button>
+            </div>
+          </template>
         </div>
       </section>
     </Transition>

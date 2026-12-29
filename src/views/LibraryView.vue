@@ -15,6 +15,11 @@ import {
   previewBackupImport,
   readBackupFile,
 } from '../services/backup.js'
+import {
+  clearTranslationCache,
+  countTranslationCache,
+} from '../services/translation/cache.js'
+import { loadTranslationSettings, saveTranslationConsent } from '../services/settings.js'
 
 const emit = defineEmits(['open-trial-book', 'open-saved-book'])
 
@@ -37,6 +42,11 @@ const exporting = ref(false)
 const exportingBookId = ref('')
 const readingBackup = ref(false)
 const applyingBackup = ref(false)
+// Cài đặt dịch (Bước 10): đồng ý gửi chữ + xóa cache bản dịch.
+const translationSettings = ref(loadTranslationSettings())
+const translationCacheCount = ref(0)
+const clearingTranslationCache = ref(false)
+
 const backupPreview = ref(null)
 const backupBusy = computed(() => exporting.value || readingBackup.value || applyingBackup.value)
 const backupHasChanges = computed(
@@ -240,6 +250,42 @@ async function confirmBackupImport() {
   }
 }
 
+async function refreshTranslationCacheCount() {
+  translationCacheCount.value = await countTranslationCache()
+}
+
+function toggleTranslationConsent() {
+  const next = !translationSettings.value.consent
+  saveTranslationConsent(next)
+  translationSettings.value = { ...translationSettings.value, consent: next }
+  showMessage(
+    next
+      ? 'Đã cho phép gửi chữ khi bấm Dịch. Chữ chỉ được gửi khi bạn bấm nút dịch.'
+      : 'Đã tắt gửi chữ ra dịch vụ ngoài. Khi bấm Dịch, app sẽ không gửi chữ đi cho tới khi bạn đồng ý lại.',
+    'info',
+  )
+}
+
+async function clearTranslationCacheNow() {
+  if (clearingTranslationCache.value) return
+  clearingTranslationCache.value = true
+  try {
+    const cleared = await clearTranslationCache()
+    await refreshTranslationCacheCount()
+    showMessage(
+      cleared > 0
+        ? `Đã xóa cache dịch (${cleared} phần).`
+        : 'Cache dịch đang trống, không có gì để xóa.',
+      'success',
+    )
+  } catch (error) {
+    console.warn('Không xóa được cache dịch:', error)
+    showMessage('Không xóa được cache dịch. Hãy thử lại.', 'error')
+  } finally {
+    clearingTranslationCache.value = false
+  }
+}
+
 function openSavedBook(book) {
   if (importing.value || deleting.value) return
   emit('open-saved-book', book)
@@ -284,6 +330,7 @@ async function confirmDelete() {
 onMounted(() => {
   refreshBooks()
   requestPersistentStorage()
+  refreshTranslationCacheCount()
 })
 
 onBeforeUnmount(() => {
@@ -570,6 +617,59 @@ onBeforeUnmount(() => {
           Nhập tệp là bổ sung hoặc cập nhật đánh dấu theo sách và vị trí; không tự xóa đánh dấu
           đang có. Tệp JSON chỉ nằm trên máy này cho tới khi bạn tự chia sẻ hoặc lưu đi.
         </p>
+      </section>
+
+      <section class="backup-card translation-settings-card" aria-labelledby="translation-settings-title">
+        <div class="backup-head">
+          <p class="kicker">Cài đặt dịch</p>
+          <h2 id="translation-settings-title">Dịch Anh ↔ Việt khi đọc</h2>
+          <p class="backup-copy">
+            Khi bạn bấm “Dịch” trong lúc đọc, đúng phần chữ cần dịch sẽ được gửi tới Google
+            Translate (điểm truy cập công khai không chính thức) và MyMemory. Không tự gửi khi
+            đang đọc. Bản dịch đã xong được lưu cache trên máy này.
+          </p>
+        </div>
+
+        <div class="settings-row">
+          <div class="settings-row-text">
+            <strong>Cho phép gửi chữ để dịch</strong>
+            <small>
+              {{
+                translationSettings.consent
+                  ? 'Đang bật — chỉ gửi khi bạn bấm “Dịch”.'
+                  : 'Đang tắt — bấm “Dịch” sẽ không gửi chữ ra ngoài.'
+              }}
+            </small>
+          </div>
+          <button
+            class="settings-toggle"
+            type="button"
+            role="switch"
+            :aria-checked="translationSettings.consent"
+            :class="{ 'is-on': translationSettings.consent }"
+            aria-label="Cho phép gửi chữ để dịch"
+            @click="toggleTranslationConsent"
+          >
+            <span class="settings-toggle-knob" aria-hidden="true"></span>
+            <span class="settings-toggle-text" aria-hidden="true">
+              {{ translationSettings.consent ? 'Bật' : 'Tắt' }}
+            </span>
+          </button>
+        </div>
+
+        <div class="settings-cache-row">
+          <p class="settings-cache-text">
+            Cache dịch trên máy: <strong>{{ translationCacheCount }} phần</strong>.
+          </p>
+          <button
+            class="text-button settings-clear-cache"
+            type="button"
+            :disabled="clearingTranslationCache"
+            @click="clearTranslationCacheNow"
+          >
+            {{ clearingTranslationCache ? 'Đang xóa…' : 'Xóa cache dịch' }}
+          </button>
+        </div>
       </section>
 
       <section class="test-books" aria-labelledby="test-books-title">

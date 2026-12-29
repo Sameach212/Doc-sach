@@ -13,6 +13,7 @@ const ERROR_LABELS = {
   QUOTA: 'Hết hạn mức',
   RATE_LIMIT: 'Quá nhiều yêu cầu',
   NETWORK: 'Không kết nối được',
+  OFFLINE: 'Cần kết nối mạng',
   TIMEOUT: 'Quá thời gian chờ',
   BAD_RESPONSE: 'Phản hồi không hợp lệ',
   PROVIDER: 'Dịch vụ báo lỗi',
@@ -27,11 +28,14 @@ function summarizeDetail(detail) {
   return text.length > 200 ? `${text.slice(0, 200)}…` : text
 }
 
-export function createTranslationError(code, message, detail = '') {
+export function createTranslationError(code, message, detail = '', extra = {}) {
   const error = new Error(message)
   error.code = code
   error.label = ERROR_LABELS[code] || ERROR_LABELS.UNKNOWN
   error.detail = summarizeDetail(detail)
+  error.resetText = typeof extra.resetText === 'string' ? extra.resetText : ''
+  const seconds = Number(extra.retryAfterSeconds)
+  error.retryAfterSeconds = Number.isFinite(seconds) && seconds > 0 ? seconds : null
   return error
 }
 
@@ -49,13 +53,39 @@ export function normalizeTranslationError(error) {
   return createTranslationError('UNKNOWN', 'Không rõ lỗi khi gọi dịch vụ.')
 }
 
-function createHttpError(status, statusText) {
+// Đọc Retry-After của HTTP 429 nếu máy chủ có gửi; chỉ dùng đúng con số dịch vụ cung cấp.
+function parseRetryAfter(headerValue) {
+  const raw = String(headerValue ?? '').trim()
+  if (!raw) return null
+  if (/^\d+$/.test(raw)) {
+    const seconds = Number(raw)
+    if (!Number.isFinite(seconds) || seconds <= 0) return null
+    return { seconds, resetText: `${seconds} giây` }
+  }
+  const dateMs = Date.parse(raw)
+  if (Number.isNaN(dateMs)) return null
+  const seconds = Math.max(1, Math.round((dateMs - Date.now()) / 1000))
+  let clock = ''
+  try {
+    clock = new Date(dateMs).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })
+  } catch {
+    clock = ''
+  }
+  return { seconds, resetText: clock ? `khoảng ${clock}` : '' }
+}
+
+function createHttpError(status, statusText, retryAfterHeader = '') {
   const detail = statusText ? `HTTP ${status} ${statusText}` : `HTTP ${status}`
   if (status === 429) {
+    const retry = parseRetryAfter(retryAfterHeader)
+    const resetNote = retry?.resetText
+      ? ` Dịch vụ cho biết có thể thử lại sau ${retry.resetText}.`
+      : ''
     return createTranslationError(
       'RATE_LIMIT',
-      `Dịch vụ báo quá nhiều yêu cầu (${detail}). Có thể đã hết hạn mức tạm thời; hãy thử lại sau ít phút.`,
+      `Dịch vụ báo quá nhiều yêu cầu (${detail}). Có thể đã hết hạn mức tạm thời; hãy thử lại sau ít phút.${resetNote}`,
       detail,
+      retry ? { resetText: retry.resetText, retryAfterSeconds: retry.seconds } : {},
     )
   }
   if (status >= 500) {
@@ -66,6 +96,26 @@ function createHttpError(status, statusText) {
     )
   }
   return createTranslationError('PROVIDER', `Yêu cầu bị từ chối (${detail}).`, detail)
+}
+
+// MyMemory thường báo hạn mức trong responseDetails, ví dụ:
+// "NEXT AVAILABLE IN 12 HOURS 34 MINUTES". Chỉ trích đúng phần dịch vụ cung cấp.
+function parseMyMemoryReset(text) {
+  const source = String(text ?? '')
+  const match = source.match(/NEXT AVAILABLE IN\s+([^.\n]+)/i)
+  if (!match) return null
+  const phrase = match[1]
+  const hours = Number(phrase.match(/(\d+)\s*HOURS?/i)?.[1] || 0)
+  const minutes = Number(phrase.match(/(\d+)\s*MINUTES?/i)?.[1] || 0)
+  const seconds = Number(phrase.match(/(\d+)\s*SECONDS?/i)?.[1] || 0)
+  const totalSeconds = hours * 3600 + minutes * 60 + seconds
+  if (totalSeconds <= 0) return null
+  const parts = []
+  if (hours > 0) parts.push(`${hours} giờ`)
+  if (minutes > 0) parts.push(`${minutes} phút`)
+  if (seconds > 0) parts.push(`${seconds} giây`)
+  if (!parts.length) return null
+  return { seconds: totalSeconds, resetText: parts.join(' ') }
 }
 
 async function requestJson(url, { signal } = {}) {
@@ -110,7 +160,10 @@ async function requestJson(url, { signal } = {}) {
       )
     }
 
-    if (!response.ok) throw createHttpError(response.status, response.statusText)
+    if (!response.ok) {
+      const retryAfter = response.headers?.get?.('retry-after') || ''
+      throw createHttpError(response.status, response.statusText, retryAfter)
+    }
 
     try {
       return await response.json()
@@ -132,11 +185,11 @@ async function requestJson(url, { signal } = {}) {
 
 export const googleProvider = {
   id: 'google',
-  label: 'Google (không chính thức)',
+  label: 'Google Translate (không chính thức)',
   async translate(text, { sourceLang = 'en', targetLang = 'vi', signal } = {}) {
     const params = new URLSearchParams({
       client: 'dict-chrome-ex',
-      sl: sourceLang,
+      sl: sourceLang === 'auto' ? 'auto' : sourceLang,
       tl: targetLang,
       q: text,
     })
@@ -174,7 +227,7 @@ export const myMemoryProvider = {
   async translate(text, { sourceLang = 'en', targetLang = 'vi', signal } = {}) {
     const params = new URLSearchParams({
       q: text,
-      langpair: `${sourceLang}|${targetLang}`,
+      langpair: `${!sourceLang || sourceLang === 'auto' ? 'Autodetect' : sourceLang}|${targetLang}`,
     })
     const data = await requestJson(`${MYMEMORY_ENDPOINT}?${params.toString()}`, { signal })
 
@@ -192,10 +245,15 @@ export const myMemoryProvider = {
 
     // Hết hạn mức miễn phí: MyMemory bật quotaFinished, trả mã 429 hoặc ghi "MYMEMORY WARNING".
     if (data.quotaFinished === true || status === 429 || /MYMEMORY WARNING/i.test(warning)) {
+      const reset = parseMyMemoryReset(warning)
+      const message = reset?.resetText
+        ? `MyMemory báo đã hết hạn mức dịch miễn phí. MyMemory cho biết có thể dịch lại sau ${reset.resetText}.`
+        : 'MyMemory báo đã hết hạn mức dịch miễn phí. Hãy thử lại sau hoặc dùng nguồn khác.'
       throw createTranslationError(
         'QUOTA',
-        'MyMemory báo đã hết hạn mức dịch miễn phí. Hãy thử lại sau hoặc dùng nguồn khác.',
+        message,
         details || (typeof rawText === 'string' ? rawText : ''),
+        reset ? { resetText: reset.resetText, retryAfterSeconds: reset.seconds } : {},
       )
     }
 

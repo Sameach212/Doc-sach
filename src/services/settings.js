@@ -3,11 +3,15 @@
 
 const FONT_SCALE_KEY = 'fontScale'
 const THEME_KEY = 'theme'
+const TRANSLATION_CONSENT_KEY = 'translationConsent'
+const TRANSLATION_TARGET_KEY = 'translationTarget'
 
 // 5 mức cỡ chữ (phần trăm so với cỡ gốc của sách).
 export const FONT_SCALES = [90, 100, 115, 130, 150]
 export const DEFAULT_FONT_INDEX = 1
 export const DEFAULT_THEME = 'light'
+// Ngôn ngữ đích của phần dịch (Bước 10): chỉ Tiếng Việt và English.
+export const TRANSLATION_TARGETS = ['vi', 'en']
 
 function readStorage(key) {
   try {
@@ -74,4 +78,30 @@ export function saveFontIndex(index) {
 
 export function saveTheme(theme) {
   writeStorage(THEME_KEY, normalizeTheme(theme) || DEFAULT_THEME)
+}
+
+function normalizeTranslationTarget(value) {
+  return TRANSLATION_TARGETS.includes(value) ? value : ''
+}
+
+/**
+ * Cài đặt dịch (Bước 10).
+ * - `consent` mặc định false: chưa đồng ý thì không gửi chữ ra dịch vụ ngoài.
+ * - `lastTarget` chỉ có khi người dùng đã tự chọn ngôn ngữ đích lần trước.
+ */
+export function loadTranslationSettings() {
+  return {
+    consent: readStorage(TRANSLATION_CONSENT_KEY) === 'true',
+    lastTarget: normalizeTranslationTarget(readStorage(TRANSLATION_TARGET_KEY)),
+  }
+}
+
+export function saveTranslationConsent(consent) {
+  writeStorage(TRANSLATION_CONSENT_KEY, consent === true ? 'true' : 'false')
+}
+
+export function saveTranslationTarget(targetLang) {
+  const normalized = normalizeTranslationTarget(targetLang)
+  if (!normalized) return
+  writeStorage(TRANSLATION_TARGET_KEY, normalized)
 }

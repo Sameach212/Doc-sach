@@ -151,7 +151,7 @@ function pushGraphemeUnits(text, firstJoin, units, maxBytes) {
 
   const flush = () => {
     if (!current) return
-    units.push({ text: current, joinBefore: join })
+    units.push({ text: current, joinBefore: join, split: true })
     current = ''
     join = ''
   }
@@ -169,7 +169,7 @@ function pushWordUnits(text, firstJoin, units, maxBytes) {
     words.forEach((word, index) => {
       const join = index === 0 ? firstJoin : ' '
       if (utf8ByteLength(word) <= maxBytes) {
-        units.push({ text: word, joinBefore: join })
+        units.push({ text: word, joinBefore: join, split: true })
       } else {
         pushGraphemeUnits(word, join, units, maxBytes)
       }
@@ -190,7 +190,7 @@ function pushSentenceUnits(sentence, firstJoin, units, maxBytes) {
     clauses.forEach((clause, index) => {
       const join = index === 0 ? firstJoin : ' '
       if (utf8ByteLength(clause) <= maxBytes) {
-        units.push({ text: clause, joinBefore: join })
+        units.push({ text: clause, joinBefore: join, split: true })
       } else {
         pushWordUnits(clause, join, units, maxBytes)
       }
@@ -207,16 +207,25 @@ function packUnits(units, maxBytes) {
 
   for (const unit of units) {
     if (!current) {
-      current = { text: unit.text, joinBefore: unit.joinBefore }
+      current = {
+        text: unit.text,
+        joinBefore: unit.joinBefore,
+        splitSentence: Boolean(unit.split),
+      }
       continue
     }
     const candidate = current.text + unit.joinBefore + unit.text
     if (utf8ByteLength(candidate) <= maxBytes) {
       current.text = candidate
+      current.splitSentence = current.splitSentence || Boolean(unit.split)
       continue
     }
     chunks.push(current)
-    current = { text: unit.text, joinBefore: unit.joinBefore }
+    current = {
+      text: unit.text,
+      joinBefore: unit.joinBefore,
+      splitSentence: Boolean(unit.split),
+    }
   }
   if (current) chunks.push(current)
   return chunks
@@ -227,7 +236,7 @@ function packUnits(units, maxBytes) {
  *
  * @param {string} text Văn bản gốc (thuần chữ)
  * @param {{ maxBytes?: number }} [options]
- * @returns {{ text: string, bytes: number, paragraphIndex: number, joinBefore: '' | ' ' }[]}
+ * @returns {{ text: string, bytes: number, paragraphIndex: number, joinBefore: '' | ' ', splitSentence: boolean }[]}
  */
 export function chunkTextForTranslation(text, { maxBytes = MAX_CHUNK_BYTES } = {}) {
   const safeMax = Math.max(1, Math.floor(Number(maxBytes) || MAX_CHUNK_BYTES))
@@ -250,6 +259,7 @@ export function chunkTextForTranslation(text, { maxBytes = MAX_CHUNK_BYTES } = {
         bytes: utf8ByteLength(packed.text),
         paragraphIndex,
         joinBefore: packed.joinBefore,
+        splitSentence: Boolean(packed.splitSentence),
       })
     }
   })
