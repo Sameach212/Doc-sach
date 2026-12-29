@@ -13,6 +13,11 @@ import {
   updateAnnotation,
 } from '../services/library.js'
 import {
+  backupErrorText,
+  deliverBackupFile,
+  exportBackupData,
+} from '../services/backup.js'
+import {
   FONT_SCALES,
   fontSizePercent,
   loadReaderSettings,
@@ -69,6 +74,7 @@ const annotationsPanelOpen = ref(false)
 const annotationFilter = ref('all')
 const savingNote = ref(false)
 const annotationBusy = ref(false)
+const exportingBackup = ref(false)
 const HIGHLIGHT_COLORS = ['yellow', 'green', 'blue', 'pink'].map((name) => ({
   name,
   label: HIGHLIGHT_COLOR_LABELS[name],
@@ -638,6 +644,27 @@ function closeAnnotationsPanel() {
   annotationsPanelOpen.value = false
 }
 
+// Xuất riêng đánh dấu/ghi chú của sách đang đọc (Bước 9), cùng định dạng JSON v1.
+async function exportCurrentBookBackup() {
+  if (!isSavedBook.value || !props.book?.id || exportingBackup.value) return
+  exportingBackup.value = true
+  try {
+    const { json, fileName, counts } = await exportBackupData(props.book.id)
+    const result = await deliverBackupFile(json, fileName)
+    if (result.method === 'cancelled') {
+      showStageNotice('Đã hủy chia sẻ bản sao lưu.')
+    } else {
+      const how = result.method === 'share' ? 'Đã mở chia sẻ' : 'Đã tải bản sao lưu'
+      showStageNotice(`${how} “${fileName}” (${counts.annotations} đánh dấu/ghi chú).`)
+    }
+  } catch (error) {
+    console.warn('Không xuất được bản sao lưu:', error?.code || error)
+    showStageNotice(backupErrorText(error))
+  } finally {
+    exportingBackup.value = false
+  }
+}
+
 // Bàn phím/Screen reader không giữ tiêu điểm trong thanh công cụ bị ẩn khi mở bảng.
 function blurFooterFocus() {
   const active = document.activeElement
@@ -697,6 +724,7 @@ function resetReaderState() {
   annotations.value = []
   annotationBusy.value = false
   savingNote.value = false
+  exportingBackup.value = false
   bookInfo.value = { title: '', author: '', language: '', sectionCount: 0 }
   location.value = {
     page: 1,
@@ -1347,22 +1375,34 @@ onBeforeUnmount(() => {
         <div class="selection-inner annotations-inner">
           <div class="selection-top">
             <p class="selection-label">Đánh dấu &amp; ghi chú ({{ annotations.length }})</p>
-            <button
-              class="selection-close"
-              type="button"
-              aria-label="Đóng danh sách"
-              @click="closeAnnotationsPanel"
-            >
-              <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false">
-                <path
-                  d="m5.5 5.5 9 9m0-9-9 9"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                />
-              </svg>
-            </button>
+            <div class="selection-top-actions">
+              <button
+                v-if="isSavedBook"
+                class="reader-export-button"
+                type="button"
+                :disabled="exportingBackup"
+                aria-label="Xuất bản sao lưu JSON của sách này"
+                @click="exportCurrentBookBackup"
+              >
+                {{ exportingBackup ? 'Đang xuất…' : 'Xuất .json' }}
+              </button>
+              <button
+                class="selection-close"
+                type="button"
+                aria-label="Đóng danh sách"
+                @click="closeAnnotationsPanel"
+              >
+                <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+                  <path
+                    d="m5.5 5.5 9 9m0-9-9 9"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                  />
+                </svg>
+              </button>
+            </div>
           </div>
 
           <div class="annotation-filters" role="group" aria-label="Lọc danh sách">

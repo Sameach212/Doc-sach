@@ -1,5 +1,5 @@
 <script setup>
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import TranslateTrial from '../components/TranslateTrial.vue'
 import {
   deleteBook,
@@ -7,6 +7,14 @@ import {
   listBooks,
   requestPersistentStorage,
 } from '../services/library.js'
+import {
+  applyBackupImport,
+  backupErrorText,
+  deliverBackupFile,
+  exportBackupData,
+  previewBackupImport,
+  readBackupFile,
+} from '../services/backup.js'
 
 const emit = defineEmits(['open-trial-book', 'open-saved-book'])
 
@@ -14,6 +22,7 @@ const baseUrl = import.meta.env.BASE_URL
 
 const savedFileInput = ref(null)
 const trialFileInput = ref(null)
+const jsonFileInput = ref(null)
 
 const books = ref([])
 const loadingBooks = ref(true)
@@ -22,6 +31,18 @@ const deleting = ref(false)
 const pendingDelete = ref(null)
 const message = ref({ kind: 'info', text: '' })
 let messageTimer = null
+
+// Sao lưu và khôi phục JSON (Bước 9).
+const exporting = ref(false)
+const exportingBookId = ref('')
+const readingBackup = ref(false)
+const applyingBackup = ref(false)
+const backupPreview = ref(null)
+const backupBusy = computed(() => exporting.value || readingBackup.value || applyingBackup.value)
+const backupHasChanges = computed(
+  () => (backupPreview.value?.plan?.summary?.totalOperations || 0) > 0,
+)
+const previewMissingBooks = computed(() => backupPreview.value?.plan?.missingBooks || [])
 
 const IMPORT_ERROR_TEXT = {
   NOT_EPUB: 'Tệp này không phải sách EPUB (cần tệp có đuôi .epub).',
@@ -128,6 +149,97 @@ function handleTrialFileChange(event) {
   if (file) emit('open-trial-book', file)
 }
 
+async function exportBackup(book = null) {
+  if (exporting.value || readingBackup.value || applyingBackup.value) return
+  exporting.value = true
+  exportingBookId.value = book?.id || ''
+  try {
+    const { json, fileName, counts } = await exportBackupData(book?.id || null)
+    const result = await deliverBackupFile(json, fileName)
+    if (result.method === 'cancelled') {
+      showMessage('Đã hủy chia sẻ bản sao lưu.', 'info')
+    } else if (result.method === 'share') {
+      showMessage(
+        `Đã mở chia sẻ “${fileName}” (${counts.annotations} đánh dấu/ghi chú).`,
+        'success',
+      )
+    } else {
+      showMessage(
+        `Đã tải bản sao lưu “${fileName}” (${counts.annotations} đánh dấu/ghi chú).`,
+        'success',
+      )
+    }
+  } catch (error) {
+    console.warn('Không xuất được bản sao lưu:', error?.code || error)
+    showMessage(backupErrorText(error), 'error')
+  } finally {
+    exporting.value = false
+    exportingBookId.value = ''
+  }
+}
+
+function exportAllBackup() {
+  return exportBackup(null)
+}
+
+function exportBookBackup(book) {
+  return exportBackup(book)
+}
+
+function openBackupPicker() {
+  if (backupBusy.value || importing.value) return
+  jsonFileInput.value?.click()
+}
+
+async function handleBackupFileChange(event) {
+  const file = event.target.files?.[0]
+  event.target.value = ''
+  if (!file || backupBusy.value) return
+  readingBackup.value = true
+  try {
+    const parsed = await readBackupFile(file)
+    const plan = await previewBackupImport(parsed)
+    backupPreview.value = { fileName: file.name, plan }
+  } catch (error) {
+    console.warn('Không đọc được bản sao lưu:', error?.code || error)
+    showMessage(backupErrorText(error), 'error')
+  } finally {
+    readingBackup.value = false
+  }
+}
+
+function cancelBackupPreview() {
+  if (applyingBackup.value) return
+  backupPreview.value = null
+}
+
+async function confirmBackupImport() {
+  const preview = backupPreview.value
+  if (!preview || applyingBackup.value || !backupHasChanges.value) return
+  applyingBackup.value = true
+  try {
+    const result = await applyBackupImport(preview.plan)
+    const missing = previewMissingBooks.value.length
+    const invalid =
+      (preview.plan.summary?.invalidAnnotations || 0) + (preview.plan.summary?.invalidBooks || 0)
+    backupPreview.value = null
+    await refreshBooks()
+    let text = `Đã nhập bản sao lưu: thêm mới ${result.added}, cập nhật ${result.updated}`
+    if (result.skipped) text += `, bỏ qua ${result.skipped}`
+    text += ' bản ghi.'
+    if (missing > 0) {
+      text += ` Còn ${missing} sách chưa có trên máy này: hãy thêm đúng tệp EPUB rồi nhập lại.`
+    }
+    if (invalid > 0) text += ` Đã bỏ qua ${invalid} bản ghi lỗi trong tệp.`
+    showMessage(text, 'success')
+  } catch (error) {
+    console.error('Không nhập được bản sao lưu:', error)
+    showMessage('Không nhập được bản sao lưu. Dữ liệu cũ vẫn giữ nguyên. Hãy thử lại.', 'error')
+  } finally {
+    applyingBackup.value = false
+  }
+}
+
 function openSavedBook(book) {
   if (importing.value || deleting.value) return
   emit('open-saved-book', book)
@@ -229,6 +341,15 @@ onBeforeUnmount(() => {
         tabindex="-1"
         aria-hidden="true"
         @change="handleTrialFileChange"
+      />
+      <input
+        ref="jsonFileInput"
+        class="visually-hidden"
+        type="file"
+        accept=".json,application/json,text/plain"
+        tabindex="-1"
+        aria-hidden="true"
+        @change="handleBackupFileChange"
       />
 
       <Transition name="notice">
@@ -393,6 +514,15 @@ onBeforeUnmount(() => {
               </span>
             </button>
             <button
+              class="book-export"
+              type="button"
+              :disabled="exporting"
+              :aria-label="`Xuất dữ liệu sách ${book.title}`"
+              @click="exportBookBackup(book)"
+            >
+              {{ exporting && exportingBookId === book.id ? '…' : 'Xuất' }}
+            </button>
+            <button
               class="book-delete"
               type="button"
               :aria-label="`Xóa sách ${book.title}`"
@@ -406,6 +536,39 @@ onBeforeUnmount(() => {
         <p class="book-library-note">
           Chạm vào một sách để mở đọc. Vị trí đang đọc được lưu ngay trên máy này.
           Chưa có sách nào được tải lên mạng.
+        </p>
+      </section>
+
+      <section class="backup-card" aria-labelledby="backup-title">
+        <div class="backup-head">
+          <p class="kicker">Sao lưu &amp; khôi phục</p>
+          <h2 id="backup-title">Giữ ghi chú và đánh dấu an toàn</h2>
+          <p class="backup-copy">
+            Xuất tệp JSON để lưu vào Files hoặc iCloud. Tệp chỉ chứa đánh dấu và ghi chú,
+            không chứa sách, vị trí đọc hay bản dịch.
+          </p>
+        </div>
+        <div class="backup-actions">
+          <button
+            class="primary-button"
+            type="button"
+            :disabled="backupBusy || importing"
+            @click="exportAllBackup"
+          >
+            {{ exporting && !exportingBookId ? 'Đang xuất…' : 'Xuất tất cả (.json)' }}
+          </button>
+          <button
+            class="text-button"
+            type="button"
+            :disabled="backupBusy || importing"
+            @click="openBackupPicker"
+          >
+            {{ readingBackup ? 'Đang đọc tệp…' : 'Nhập từ JSON' }}
+          </button>
+        </div>
+        <p class="backup-note">
+          Nhập tệp là bổ sung hoặc cập nhật đánh dấu theo sách và vị trí; không tự xóa đánh dấu
+          đang có. Tệp JSON chỉ nằm trên máy này cho tới khi bạn tự chia sẻ hoặc lưu đi.
         </p>
       </section>
 
@@ -510,6 +673,99 @@ onBeforeUnmount(() => {
             @click="confirmDelete"
           >
             {{ deleting ? 'Đang xóa…' : 'Xóa sách' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div
+      v-if="backupPreview"
+      class="confirm-backdrop backup-backdrop"
+      role="presentation"
+      @click.self="cancelBackupPreview"
+    >
+      <div
+        class="confirm-card backup-preview-card"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="backup-preview-title"
+      >
+        <h2 id="backup-preview-title" class="confirm-title">Nhập bản sao lưu?</h2>
+        <p class="backup-file-name">{{ backupPreview.fileName }}</p>
+        <div class="backup-preview-body">
+          <ul class="backup-summary">
+            <li>
+              <span>Sách khớp trong thư viện</span>
+              <strong>{{ backupPreview.plan.summary.matchedBookCount }}</strong>
+            </li>
+            <li>
+              <span>Thêm mới</span>
+              <strong>{{ backupPreview.plan.summary.added }}</strong>
+            </li>
+            <li>
+              <span>Cập nhật (bản mới hơn)</span>
+              <strong>{{ backupPreview.plan.summary.updated }}</strong>
+            </li>
+            <li>
+              <span>Bỏ qua (đã có bản mới hơn hoặc bằng)</span>
+              <strong>{{ backupPreview.plan.summary.skipped }}</strong>
+            </li>
+            <li v-if="backupPreview.plan.summary.invalidAnnotations > 0">
+              <span>Bản ghi lỗi bị bỏ qua</span>
+              <strong>{{ backupPreview.plan.summary.invalidAnnotations }}</strong>
+            </li>
+            <li v-if="backupPreview.plan.summary.invalidBooks > 0">
+              <span>Sách lỗi trong tệp bị bỏ qua</span>
+              <strong>{{ backupPreview.plan.summary.invalidBooks }}</strong>
+            </li>
+          </ul>
+
+          <div v-if="previewMissingBooks.length" class="backup-missing">
+            <p class="backup-missing-title">
+              Sách chưa có trên máy này ({{ previewMissingBooks.length }}) — sẽ không nhập:
+            </p>
+            <ul>
+              <li
+                v-for="(item, index) in previewMissingBooks.slice(0, 20)"
+                :key="item.fingerprint + '-' + index"
+              >
+                <strong>{{ item.title }}</strong>
+                <small v-if="item.fileName"> ({{ item.fileName }})</small>
+                <small> — {{ item.annotationCount }} đánh dấu/ghi chú</small>
+              </li>
+            </ul>
+            <p v-if="previewMissingBooks.length > 20" class="backup-more">
+              … và {{ previewMissingBooks.length - 20 }} sách khác.
+            </p>
+            <p class="backup-hint">
+              Thêm đúng tệp EPUB còn thiếu vào thư viện rồi chọn nhập lại tệp JSON này.
+            </p>
+          </div>
+
+          <p v-if="!backupHasChanges" class="backup-hint">
+            Không có bản ghi mới hay mới hơn để nhập.
+          </p>
+          <p v-else class="backup-hint">
+            Nhập là bổ sung/cập nhật: không xóa đánh dấu đang có và không đổi vị trí đọc hay bản
+            dịch. Chỉ ghi sau khi bấm “Nhập vào thư viện”.
+          </p>
+        </div>
+        <div class="confirm-actions">
+          <button
+            class="confirm-cancel"
+            type="button"
+            :disabled="applyingBackup"
+            @click="cancelBackupPreview"
+          >
+            Hủy
+          </button>
+          <button
+            class="confirm-import"
+            type="button"
+            :disabled="applyingBackup || !backupHasChanges"
+            @click="confirmBackupImport"
+          >
+            {{ applyingBackup ? 'Đang nhập…' : 'Nhập vào thư viện' }}
           </button>
         </div>
       </div>
